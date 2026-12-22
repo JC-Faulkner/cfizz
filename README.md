@@ -1194,7 +1194,8 @@ cfizz/
 ├── MANIFEST.in             # 打包清单(指向 src/cfizz/)
 ├── environment.yml         # conda 环境一键创建(核心 conda 依赖)
 ├── requirements.txt        # pip 补充依赖(hicpeaks 等)
-├── LICENSE                 # MIT
+├── LICENSE                 # 上游 cfizz 的 MIT 许可证
+├── LICENSE-MITNC           # Junfan Chen 新增原创内容的 MITNC-1.0 许可证
 ├── README.md               # 本文件
 ├── CONTRIBUTING.md         # 贡献指南 + 4 大设计哲学
 ├── src/                    # src 布局(避免项目根 cfizz/ 跟包目录同名踩坑)
@@ -1230,4 +1231,5 @@ cfizz/
 
 ## 许可证
 
-MIT — 详见 [LICENSE](LICENSE) 文件。
+- [上游 cfizz](https://github.com/Cuixiaojian21/cfizz/tree/b2e556ef41efe64f75426a813beb8cce218765cb) 的代码和文档继续适用 [MIT 许可证](LICENSE)。
+- 自本次许可更新起，Junfan Chen 在本仓库新增的原创内容适用 [MITNC-1.0 许可证](LICENSE-MITNC)。此前按 MIT 许可证发布的版本仍可按原条款使用。

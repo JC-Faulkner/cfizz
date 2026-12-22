@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,8 @@ name = "cfizz"
 version = "0.1.0"
 description = "Chromosome Flow Integration with Zone-Terminal Visualization"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND LicenseRef-MITNC-1.0"
+license-files = ["LICENSE", "LICENSE-MITNC"]
 requires-python = ">=3.9"
 keywords = ["bioinformatics", "hi-c", "chromosome-conformation-capture", "zone-terminal-visualization", "tad", "loop", "compartment"]
 authors = [

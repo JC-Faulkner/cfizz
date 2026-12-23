@@ -4,14 +4,20 @@ Observed/Expected (O/E) normalization module.
 Functions for calculating O/E normalized matrices.
 """
 
-import numpy as np
-import os
-from typing import Tuple, Dict, Optional, List, Union
-from pathlib import Path
 import concurrent.futures
+import hashlib
+import json
+import os
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Tuple, Dict, Optional, List, Union
 
-from ..io.cooler import CoolerReader, extract_contact_matrix
+import numpy as np
+import pandas as pd
+
+from ..io.cooler import CoolerReader, extract_contact_matrix, open_cooler
+from ..io.paths import compartment as compartment_paths
 
 
 def compute_expected(M: np.ndarray) -> np.ndarray:
@@ -545,7 +551,7 @@ def compute_expected_cooltools(
         raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
     
     # Open cooler file
-    clr = cooler.Cooler(f"{mcool_path}::/resolutions/{resolution}")
+    clr = open_cooler(mcool_path, resolution)
     
     # Calculate expected using cooltools
     expected_df = cooltools.expected_cis(
@@ -565,24 +571,19 @@ def compute_expected_cooltools(
     if len(expected_df) == 0:
         raise ValueError(f"No expected data found for chromosome {chrom}")
     
-    # Get chromosome length
-    chrom_length = clr.chromsizes[chrom]
-    n_bins = chrom_length // resolution
+    # Preserve the terminal partial bin.
+    lo, hi = clr.extent(chrom)
+    n_bins = hi - lo
     
     # Get expected curve (use balanced.avg if available, otherwise count.avg)
-    if 'balanced.avg' in expected_df.columns:
-        expected_curve = expected_df['balanced.avg'].values
-    else:
-        expected_curve = expected_df['count.avg'].values
-    
-    # Get distances in bins
-    distances = expected_df['dist'].values
-    
-    # Pad to full length if needed
-    if len(expected_curve) < n_bins:
-        # Extend with the last expected value
-        expected_curve = np.pad(expected_curve, (0, n_bins - len(expected_curve)), 
-                                mode='edge')
+    column = 'balanced.avg' if balance else 'count.avg'
+    if smooth:
+        column += '.smoothed'
+    expected_curve = np.full(n_bins, np.nan)
+    distances = expected_df['dist'].to_numpy(dtype=int)
+    valid = (distances >= 0) & (distances < n_bins)
+    expected_curve[distances[valid]] = expected_df.loc[valid, column].to_numpy()
+    expected_curve[:ignore_diags] = np.nan
     
     return expected_curve[:n_bins], n_bins
 
@@ -642,21 +643,14 @@ def calculate_oe_matrix_cooltools(
     except ImportError:
         raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
     
-    from ..io.cooler import CoolerReader, extract_contact_matrix
-    
     # Open cooler file
-    clr = cooler.Cooler(f"{mcool_path}::/resolutions/{resolution}")
+    clr = open_cooler(mcool_path, resolution)
     
     # Get chromosome length and matrix
-    chrom_length = clr.chromsizes[chrom]
-    n_bins = chrom_length // resolution
-    
-    # Fetch the contact matrix
-    reader = CoolerReader(mcool_path, resolution=resolution)
-    O, _ = extract_contact_matrix(reader, chrom, balance=balance)
-    
-    # Ensure matrix is square
-    O = O[:n_bins, :n_bins]
+    O = clr.matrix(balance='weight' if balance else False).fetch(chrom)
+    if view_df is None:
+        view_df = pd.DataFrame({'chrom':[chrom], 'start':[0],
+                               'end':[int(clr.chromsizes[chrom])], 'name':[chrom]})
     
     # Calculate expected using cooltools
     expected_df = cooltools.expected_cis(
@@ -674,34 +668,29 @@ def calculate_oe_matrix_cooltools(
     # Filter for the specific chromosome (column name is 'region1' in cooltools)
     expected_df = expected_df[expected_df['region1'] == chrom]
     
-    # Build expected matrix from curve
+    if expected_df.empty:
+        raise ValueError(f'No full-chromosome expected values found for {chrom}')
+    # Divide in row blocks, preserving the short final bin and avoiding an
+    # additional dense expected matrix and Python loops over individual pixels.
     n = O.shape[0]
-    E = np.zeros((n, n), dtype=float)
-    
-    # Get expected values by distance
-    if 'balanced.avg' in expected_df.columns:
-        col_name = 'balanced.avg'
-    else:
-        col_name = 'count.avg'
-    
-    for _, row in expected_df.iterrows():
-        dist = int(row['dist'])
-        if 0 <= dist < n:
-            expected_val = row[col_name]
-            if np.isfinite(expected_val):
-                # Fill this diagonal (upper triangle for positive distance)
-                for i in range(n - dist):
-                    E[i, i + dist] = expected_val
-    
-    # Mirror to lower triangle
-    E = E + E.T - np.diag(np.diag(E))
-    
-    # Calculate O/E matrix
-    with np.errstate(divide='ignore', invalid='ignore'):
-        OE = np.where(E > 0, O / E, np.nan)
+    col_name = 'balanced.avg' if balance else 'count.avg'
+    if smooth:
+        col_name += '.smoothed'
+    curve = np.full(n, np.nan)
+    distance = expected_df['dist'].to_numpy(dtype=int)
+    valid = (distance >= 0) & (distance < n)
+    curve[distance[valid]] = expected_df.loc[valid, col_name].to_numpy()
+    curve[:ignore_diags] = np.nan
+    OE = np.full((n,n), np.nan)
+    columns = np.arange(n)[None,:]
+    for lo in range(0,n,256):
+        hi = min(n,lo+256)
+        expected = curve[np.abs(np.arange(lo,hi)[:,None]-columns)]
+        np.divide(O[lo:hi],expected,out=OE[lo:hi],
+                  where=np.isfinite(O[lo:hi]) & np.isfinite(expected) & (expected>0))
     
     # Calculate statistics
-    valid_oe = OE[~np.isnan(OE)]
+    valid_oe = OE[np.isfinite(OE)]
     stats = {
         'n_elements': len(valid_oe),
         'min': np.min(valid_oe) if len(valid_oe) > 0 else np.nan,
@@ -709,7 +698,8 @@ def calculate_oe_matrix_cooltools(
         'mean': np.mean(valid_oe) if len(valid_oe) > 0 else np.nan,
         'median': np.median(valid_oe) if len(valid_oe) > 0 else np.nan,
         'std': np.std(valid_oe) if len(valid_oe) > 0 else np.nan,
-        'method': 'cooltools.expected_cis'
+        'method': 'cooltools.expected_cis',
+        'expected_column': col_name,
     }
     
     return OE, stats
@@ -754,6 +744,10 @@ def quick_oe_cooltools(
     )
 
 
+def _oe_metadata_path(path: Path) -> Path:
+    return path.with_name(path.stem + '_meta.json')
+
+
 def save_oe_matrix_npy(
     oe_matrix: np.ndarray,
     output_path: str,
@@ -779,18 +773,18 @@ def save_oe_matrix_npy(
     --------
     >>> save_oe_matrix_npy(oe_matrix, "chr2_1M.oe.npy", {"chrom": "chr2", "resolution": 1000000})
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    
-    # 使用 float32 节省空间
-    np.save(output_path, oe_matrix.astype(np.float32))
-    
-    # 如果提供了元数据，同时保存
-    if metadata is not None:
-        import json
-        meta_path = output_path.replace('.npy', '_meta.json')
-        with open(meta_path, 'w') as f:
-            json.dump(metadata, f, indent=2)
-        print(f"元数据已保存: {meta_path}")
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Finish writing each file before replacing an existing cache entry.
+    with TemporaryDirectory(dir=path.parent) as staging:
+        data = Path(staging) / 'matrix.npy'
+        sidecar = Path(staging) / 'metadata.json'
+        np.save(data, np.asarray(oe_matrix, dtype=np.float32))
+        if metadata is not None:
+            sidecar.write_text(json.dumps(metadata, indent=2), encoding='utf-8')
+        data.replace(path)
+        if metadata is not None:
+            sidecar.replace(_oe_metadata_path(path))
     
     size_mb = os.path.getsize(output_path) / (1024 * 1024)
     print(f"O/E 矩阵已保存: {output_path} ({size_mb:.2f} MB)")
@@ -828,10 +822,9 @@ def load_oe_matrix_npy(
     
     metadata = {}
     if metadata_path is None:
-        metadata_path = npy_path.replace('.npy', '_meta.json')
+        metadata_path = _oe_metadata_path(Path(npy_path))
     
     if os.path.exists(metadata_path):
-        import json
         with open(metadata_path, 'r') as f:
             metadata = json.load(f)
         print(f"元数据已加载: {metadata_path}")
@@ -863,9 +856,34 @@ def get_npy_cache_path(
     -------
     str : 缓存文件路径
     """
-    res_str = f"{resolution // 1000}k" if resolution < 1e6 else f"{resolution // int(1e6)}M"
-    filename = f"{sample_name}_{chrom}_{res_str}.oe.npy"
-    return os.path.join(output_dir, filename)
+    return compartment_paths(sample_name, output_dir, chrom, resolution)['oe_npy']
+
+
+def _oe_source(clr) -> dict:
+    path = Path(clr.filename).resolve()
+    stat = path.stat()
+    return dict(path=str(path), group=clr.root, size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+
+
+def _cached_oe_matrix(path: Path, request: dict):
+    """Treat missing, stale, incomplete or mismatched cache files as a miss."""
+    try:
+        metadata = json.loads(_oe_metadata_path(path).read_text(encoding='utf-8'))
+        if not isinstance(metadata, dict) or any(
+            metadata.get(key) != value for key, value in request.items()
+        ):
+            return None
+        matrix = np.load(path, allow_pickle=False)
+        if not isinstance(matrix, np.ndarray):
+            matrix.close()
+            return None
+        if (matrix.dtype == np.float32 and list(matrix.shape) == request['shape']
+                and matrix.flags.c_contiguous
+                and hashlib.sha256(matrix).hexdigest() == metadata.get('matrix_sha256')):
+            return matrix, metadata
+    except (OSError, ValueError, EOFError):
+        return None
+    return None
 
 
 def load_or_compute_oe_matrix(
@@ -875,11 +893,12 @@ def load_or_compute_oe_matrix(
     output_dir: str,
     sample_name: str = None,
     balance: bool = False,
-    force_recompute: bool = False
+    force_recompute: bool = False,
+    nproc: int = 1,
 ) -> Tuple[np.ndarray, dict]:
     """
     加载或计算 O/E 矩阵（带缓存）
-    
+
     Parameters
     ----------
     mcool_path : str
@@ -896,20 +915,30 @@ def load_or_compute_oe_matrix(
         是否使用平衡矩阵
     force_recompute : bool
         是否强制重新计算
+    nproc : int, optional
+        并行核数,默认 1。透传给 ``calculate_oe_matrix_cooltools`` →
+        ``cooltools.expected_cis`` 的并行参数。T-9.21-followup 增加。
         
     Returns
     -------
     Tuple[np.ndarray, dict] : (O/E 矩阵, 元数据)
     """
+    clr = open_cooler(mcool_path, resolution)
     if sample_name is None:
-        sample_name = os.path.basename(mcool_path).split('.')[0]
-    
+        sample_name = Path(clr.filename).stem
+    lo, hi = clr.extent(chrom)
+    request = {
+        'source': _oe_source(clr),
+        'chrom': chrom, 'resolution': int(resolution),
+        'start_pos': 0, 'end_pos': int(clr.chromsizes[chrom]),
+        'sample_name': sample_name, 'balance': bool(balance),
+        'shape': [int(hi - lo), int(hi - lo)],
+    }
     npy_path = get_npy_cache_path(output_dir, sample_name, chrom, resolution)
-    
-    # 检查缓存
-    if not force_recompute and os.path.exists(npy_path):
-        print(f"📦 [缓存命中] 从 npy 加载 O/E 矩阵: {npy_path}")
-        return load_oe_matrix_npy(npy_path)
+    if not force_recompute:
+        cached = _cached_oe_matrix(Path(npy_path), request)
+        if cached is not None:
+            return cached
     
     # 计算 O/E 矩阵
     print(f"🧮 计算 O/E 矩阵: {chrom} @ {resolution} bp")
@@ -917,28 +946,162 @@ def load_or_compute_oe_matrix(
         mcool_path=mcool_path,
         chrom=chrom,
         resolution=resolution,
-        balance=balance
+        balance=balance,
+        nproc=nproc,  # T-9.21-followup: 透传 nproc
     )
     
-    # 获取染色体长度（用于计算 start_pos）
-    import cooler
-    clr = cooler.Cooler(f'{mcool_path}::/resolutions/{resolution}')
-    chrom_length = clr.chromsizes[chrom]
-    
-    # 构建元数据（确保值为 Python 原生类型）
+    if _oe_source(clr) != request['source']:
+        raise RuntimeError("Cooler source changed during O/E calculation")
+    # Compare the stored precision to detect mismatched matrix and metadata files.
+    stored = np.ascontiguousarray(oe_matrix, dtype=np.float32)
     metadata = {
-        'mcool_path': mcool_path,
-        'chrom': chrom,
-        'resolution': int(resolution),
-        'start_pos': 0,
-        'end_pos': int(chrom_length),
-        'sample_name': sample_name,
-        'balance': balance,
-        'shape': list(oe_matrix.shape),
-        'stats': stats
+        **request,
+        'mcool_path': str(mcool_path),
+        'matrix_sha256': hashlib.sha256(stored).hexdigest(),
+        'stats': stats,
     }
-    
-    # 保存为 npy
-    save_oe_matrix_npy(oe_matrix, npy_path, metadata)
+    save_oe_matrix_npy(stored, npy_path, metadata)
     
     return oe_matrix, metadata
+
+
+def compute_expected_cis_dataframe(
+    mcool_path: str,
+    resolution: int = 10_000,
+    balance: bool = True,
+    nproc: int = 8,
+    smooth: bool = True,
+    ignore_diags: int = 2,
+    view_df: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """
+    包装 cooltools.expected_cis, 返回 per-sample 全染色体 P(s) DataFrame.
+
+    与 ``cfizz.viz.pileup.plot_multi_tad_boundary_pileup(..., expected_dfs=...)``
+    以及 ``cooltools.saddle(...)`` 直接配套使用。
+
+    Parameters
+    ----------
+    mcool_path : str
+        .mcool 路径(或带 ``::resolutions/N`` 后缀)。
+    resolution : int
+        Hi-C 分辨率 (bp), 默认 10_000。
+    balance : bool
+        是否使用 balance 权重算 P(s)。True → ``clr_weight_name='weight'``;
+        False → ``clr_weight_name=None``。
+    nproc : int
+        cooltools 内部并行核数。
+    smooth : bool
+        是否对 P(s) 曲线做平滑。
+    ignore_diags : int
+        忽略的前 N 条对角线 (用于避免 1d-region 污染)。
+    view_df : pd.DataFrame, optional
+        染色体臂 view。None → 内部自动调 ``get_view_df(clr)`` (含全部
+        染色体, 与 cooltools.pileup 内部 validation 一致)。
+
+    Returns
+    -------
+    expected_df : pd.DataFrame
+        cooltools.expected_cis 的原始输出, 列包括
+        ``region1 / region2 / dist / n_valid / count.sum / count.avg /
+        balanced.sum / balanced.avg / smoothed / smoothed.avg``
+        等; 含全部染色体的 P(s) 行。
+
+    Notes
+    -----
+    与 ``calculate_oe_matrix_cooltools`` (返回 per-chromosome N×N OE 矩阵)
+    不同 — 本函数返回**全染色体 P(s) DataFrame**, 供 pileup / saddle 等需要
+    逐 distance 切片的下游使用。
+
+    故意不按 chrom 过滤: ``cooltools.pileup`` 内部 validation 会用 cooler
+    全 chrom view, 如果 expected_df 少了 chrM/chrY 会 validation 失败。
+
+    Examples
+    --------
+    >>> expected_df = compute_expected_cis_dataframe(
+    ...     "demo/data/hiPSC_nor_chr17.mcool", resolution=10_000,
+    ... )
+    >>> "balanced.avg" in expected_df.columns
+    True
+    """
+    try:
+        import cooler as cooler_lib
+        import cooltools
+    except ImportError:
+        raise ImportError(
+            "cooler and cooltools are required: pip install cooler cooltools"
+        )
+
+    clr = open_cooler(mcool_path, resolution)
+
+    if view_df is None:
+        from cfizz.analyze.compartment import get_view_df
+        view_df = get_view_df(clr)
+
+    expected_df = cooltools.expected_cis(
+        clr,
+        view_df=view_df,
+        nproc=nproc,
+        clr_weight_name='weight' if balance else None,
+        smooth=smooth,
+        ignore_diags=ignore_diags,
+    )
+    return expected_df
+
+
+def compute_expected_cis_per_sample(
+    samples: Dict[str, str],
+    resolution: int = 10_000,
+    balance: bool = True,
+    nproc: int = 8,
+    smooth: bool = True,
+    ignore_diags: int = 2,
+) -> List[pd.DataFrame]:
+    """
+    批量算 per-sample 全染色体 P(s) DataFrame.
+
+    保留 ``samples`` 的输入顺序, 返回 list 长度与输入 mcool 数量一致。
+
+    Parameters
+    ----------
+    samples : dict
+        ``{sample_name: mcool_path}`` 映射, 顺序由 Python 3.7+ 字典
+        插入序保证。
+    resolution : int
+        Hi-C 分辨率 (bp)。
+    balance : bool
+        是否使用 balance 权重。
+    nproc : int
+        每个 sample 内部 cooltools 并行核数。
+    smooth : bool
+        是否平滑 P(s) 曲线。
+    ignore_diags : int
+        忽略的前 N 条对角线。
+
+    Returns
+    -------
+    expected_dfs : list of pd.DataFrame
+        长度 = ``len(samples)``, 第 i 个元素是 ``list(samples.values())[i]``
+        对应的 P(s) DataFrame。
+
+    Examples
+    --------
+    >>> samples = {
+    ...     "WT": "/data/wt_chr17.mcool",
+    ...     "KO": "/data/ko_chr17.mcool",
+    ... }
+    >>> expected_dfs = compute_expected_cis_per_sample(samples, nproc=8)
+    >>> len(expected_dfs)
+    2
+    """
+    return [
+        compute_expected_cis_dataframe(
+            mcool,
+            resolution=resolution,
+            balance=balance,
+            nproc=nproc,
+            smooth=smooth,
+            ignore_diags=ignore_diags,
+        )
+        for mcool in samples.values()
+    ]

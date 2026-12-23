@@ -1,0 +1,24 @@
+name: cfizz wheel compatibility
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-wheels:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: JC-Faulkner/cooltools
+          ref: 6ccc2991faa20d209cd8b48a753713c6d9e0449c
+          path: .ci-cooltools
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the same wheels on NumPy 1.26 and 2.5
+        run: python ci/check_compatibility.py .ci-cooltools

@@ -844,7 +844,8 @@ def process_tads(
     os.makedirs(output_dir, exist_ok=True)
 
     # Get sample name from file
-    basename = os.path.basename(cooler_path).split('.')[0]
+    from cfizz.io.paths import cooler_basename
+    basename = cooler_basename(cooler_path)
 
     if verbose:
         print(f"Processing TADs for {basename}")

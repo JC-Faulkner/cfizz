@@ -1,6 +1,7 @@
 include README.md
 include CONTRIBUTING.md
 include LICENSE
+include LICENSE-MITNC
 include pyproject.toml
 recursive-include src/cfizz *.py
 recursive-include src/cfizz *.md

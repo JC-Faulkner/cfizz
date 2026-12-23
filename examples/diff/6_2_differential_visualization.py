@@ -17,7 +17,8 @@ hiPSC_var vs hiPSC_nor 差异分析可视化(Compartment + TAD + Loops)
 import sys
 import os
 # 脚本位于 cfizz/examples/diff/<name>.py → 上 4 层到 cfizz/
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import argparse
 import logging
@@ -43,6 +44,7 @@ from cfizz.utils.bedpe_utils import (
 )
 
 # viz — 全部用现有的库函数
+from cfizz.io.paths import compartment as compartment_paths
 from cfizz.viz.compartment import plot_multi_compartment, slice_compartment_region
 from cfizz.viz.loop import plot_multi_heatmap_with_loops
 from cfizz.api.integrated.quick_plot import quick_plot_integrated
@@ -52,7 +54,7 @@ from cfizz.api.integrated.heatmap_tracks import GenomeRange
 # 路径配置(相对路径)
 # ============================================================================
 
-# 脚本位于 cfizz/examples/diff/<name>.py → 上 3 层 (到 /mnt/g/2_0_demo/cfizz/) 拼 demo/
+# 脚本位于 cfizz/examples/diff/<name>.py → 把仓库的 src/ 加入 sys.path
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
@@ -331,80 +333,30 @@ def plot_compartment_diff_region(
 
     try:
         results = []
-        for idx, (sample_internal, mcool_path) in enumerate(SAMPLES.items()):
-            # 1. eigenvector 路径(5_1 产物)
-            eig_path = f"{OUTPUT_DIR}/1_computation/compartment/{sample_internal}/eigenvector.100k.tsv"
-            if not os.path.exists(eig_path):
-                logger.warning(f"    eigenvector 不存在: {eig_path}")
-                continue
+        for idx, sample in enumerate(SAMPLES):
+            stage = Path(OUTPUT_DIR) / "1_computation" / "compartment" / sample
+            viz = Path(VIZ_5_2_ROOT) / sample
+            eig = compartment_paths(sample, stage, chrom, COMPARTMENT_RESOLUTION)["eig_tsv"]
+            oe = compartment_paths(sample, viz, chrom, COMPARTMENT_RESOLUTION)["oe_npy"]
+            result = slice_compartment_region((
+                eig, oe, get_display_name(sample), idx, chrom,
+                COMPARTMENT_RESOLUTION, start, end, output_dir, 3,
+            ))
+            if result['status'] != 'success':
+                logger.warning("%s %s %s", sample, region_safe, result['error'])
+                return None
+            results.append(result)
 
-            # 2. O/E npy 路径(5_2 产物,直接 np.load)
-            oe_npy_path = f"{VIZ_5_2_ROOT}/{sample_internal}/{sample_internal}_chr17_100k.oe.npy"
-            if not os.path.exists(oe_npy_path):
-                logger.warning(f"    O/E 文件不存在: {oe_npy_path}")
-                continue
-
-            # 3. 照搬 slice_compartment_region 逻辑(compartment.py:421)
-            #    eig_df: bp 过滤;oe_matrix: bin 切片
-            eig_df = pd.read_csv(eig_path, sep='\t')
-            oe_matrix = np.load(oe_npy_path)
-
-            # 过滤 eig_df(用 bp 位置)
-            region_eig_df = eig_df[
-                (eig_df['chrom'] == chrom) &
-                (eig_df['start'] >= start) &
-                (eig_df['end'] <= end)
-            ].copy()
-
-            # 切片 oe_matrix(用 bin 索引)
-            start_bin = start // COMPARTMENT_RESOLUTION
-            end_bin = end // COMPARTMENT_RESOLUTION
-
-            # 防越界
-            if end_bin > oe_matrix.shape[0]:
-                end_bin = oe_matrix.shape[0]
-            if start_bin < 0:
-                start_bin = 0
-            if start_bin >= oe_matrix.shape[0]:
-                logger.warning(f"    起始位置超过矩阵范围")
-                continue
-
-            region_oe_matrix = oe_matrix[start_bin:end_bin, start_bin:end_bin]
-
-            # 对齐
-            if len(region_eig_df) != region_oe_matrix.shape[0]:
-                min_len = min(len(region_eig_df), region_oe_matrix.shape[0])
-                region_eig_df = region_eig_df.iloc[:min_len]
-                region_oe_matrix = region_oe_matrix[:min_len, :min_len]
-
-            # NaN 处理
-            if region_eig_df['E1'].isna().any():
-                region_eig_df['E1'] = region_eig_df['E1'].fillna(0)
-
-            results.append({
-                'status': 'success',
-                'eig_df': region_eig_df,
-                'oe_matrix': region_oe_matrix,
-                'sample_name': get_display_name(sample_internal),
-                'idx': idx,
-            })
-
-        if not results:
-            logger.warning(f"    无有效数据")
+        extents = {result["extent"] for result in results}
+        if len(extents) != 1:
+            logger.warning("No common interval for %s", region_safe)
             return None
-
-        # 4. 画图(plot_multi_compartment 内部用 calculate_heatmap_layout)
+        start, end = extents.pop()
+        output_prefix = f"{output_prefix}_{change_type}"
         plot_multi_compartment(
-            results=results,
-            output_prefix=output_prefix,
-            vmin=-2,
-            vmax=2,
-            plot_size=3.0,
-            bar_height_ratio=0.3,
-            start_pos=start,
-            end_pos=end,
-            chrom=chrom,
-            group_name=change_type,
+            results=results, output_prefix=output_prefix, vmin=-2, vmax=2,
+            plot_size=4.0, bar_height_ratio=0.3, start_pos=start, end_pos=end,
+            chrom=chrom, group_name=change_type,
         )
 
         # 5. 找输出文件
@@ -470,7 +422,7 @@ def plot_tad_diff_region(
             tracks=[],
             region=GenomeRange(chrom, start, end),
             output=output_prefix,
-            width_cm=8,
+            width_cm=6,
             gap_cm=0.2,
             left_margin_cm=1.0,
             right_margin_cm=2.0,
@@ -520,7 +472,7 @@ def plot_loop_diff_region(row: pd.Series, output_dir, logger):
             color_scale='linear',
             loop_color='blue',
             loop_alpha=0.6,
-            loop_size=10,
+            loop_size=8,
             balance=True,
             dpi=1000,
         )

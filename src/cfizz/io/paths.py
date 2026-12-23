@@ -67,7 +67,7 @@ class AggregateFeature(IntEnum):
 # =============================================================================
 
 # Union of all feature enums for type annotation
-Feature = ComputeFeature | VizFeature | AggregateFeature  # type: ignore[operator, misc]
+Feature = _Union[ComputeFeature, VizFeature, AggregateFeature]
 
 
 # =============================================================================
@@ -402,14 +402,19 @@ def extract_qualifiers(func, locals_dict: dict) -> dict:
 # 用法: from cfizz.io.paths import compartment, tad, loop
 # =============================================================================
 
-def _res_str(resolution: int) -> str:
-    """计算分辨率字符串(1Mb → '1.0M', 100kb → '100k')"""
-    if resolution == 1_000_000:
-        return "1.0M"
-    elif resolution >= 1_000_000:
-        return f"{resolution // 1_000_000}.0M"
-    else:
-        return f"{resolution // 1000}k"
+def cooler_basename(path) -> str:
+    """Keep the historical first filename field, stripping any Cooler group."""
+    return _os.path.basename(str(path).split("::", 1)[0]).split(".")[0]
+
+
+def resolution_label(resolution: int) -> str:
+    """Return an exact filename label for a base-pair resolution, e.g. 2.5k."""
+    if resolution >= 1_000_000 and resolution % 1_000_000 == 0:
+        return f"{resolution // 1_000_000}M"
+    if resolution < 1000:
+        return f"{resolution}bp"
+    whole, fraction = divmod(resolution, 1000)
+    return f"{whole}.{fraction:03d}".rstrip("0").rstrip(".") + "k"
 
 
 def _window_str(window_bp: int) -> str:
@@ -427,24 +432,24 @@ def compartment(
     Stage 1 compartment 产物路径 helper
     
     产物命名(process_compartment + load_or_compute_oe_matrix 实际输出):
-    - eigenvector: {output_dir}/eigenvector.{res_str}.tsv
-                    例: eigenvector.1.0M.tsv
+    - eigenvector: {output_dir}/eigenvector.{sample_name}.{res_str}.tsv
+                    例: eigenvector.hiPSC_nor.100k.tsv
     - gc_cov:       {output_dir}/gc_cov.{res_str}.tsv
-    - oe_npy:       {output_dir}/{sample}_{chrom}_{res_str_m}.oe.npy
-                    例: 50_1_chr1_1M.oe.npy  (注意:oe 用 "1M" 不是 "1.0M")
-    - oe_meta:      {output_dir}/{sample}_{chrom}_{res_str_m}.oe_meta.json
+    - qc:           {output_dir}/compartment_qc.{sample_name}.{res_str}.tsv
+    - oe_npy:       {output_dir}/{sample}_{chrom}_{res_str}.oe.npy
+                    例: 50_1_chr1_1M.oe.npy
+    - oe_meta:      {output_dir}/{sample}_{chrom}_{res_str}.oe_meta.json
     
     Returns:
-        dict: {"eig_tsv", "gc_cov_tsv", "oe_npy", "oe_meta_json"}
+        dict: {"eig_tsv", "gc_cov_tsv", "qc_tsv", "oe_npy", "oe_meta_json"}
     """
-    res_str = _res_str(resolution)          # "1.0M" / "100k"
-    res_str_m = f"{resolution // 1_000_000}M" if resolution >= 1_000_000 else f"{resolution // 1000}k"
-    
+    res_str = resolution_label(resolution)
     return {
-        "eig_tsv": _os.path.join(output_dir, f"eigenvector.{res_str}.tsv"),
+        "eig_tsv": _os.path.join(output_dir, f"eigenvector.{sample_name}.{res_str}.tsv"),
         "gc_cov_tsv": _os.path.join(output_dir, f"gc_cov.{res_str}.tsv"),
-        "oe_npy": _os.path.join(output_dir, f"{sample_name}_{chrom}_{res_str_m}.oe.npy"),
-        "oe_meta_json": _os.path.join(output_dir, f"{sample_name}_{chrom}_{res_str_m}.oe_meta.json"),
+        "qc_tsv": _os.path.join(output_dir, f"compartment_qc.{sample_name}.{res_str}.tsv"),
+        "oe_npy": _os.path.join(output_dir, f"{sample_name}_{chrom}_{res_str}.oe.npy"),
+        "oe_meta_json": _os.path.join(output_dir, f"{sample_name}_{chrom}_{res_str}.oe_meta.json"),
     }
 
 
@@ -469,7 +474,7 @@ def tad(
         dict: {"basename", "insulation_tsv", "boundaries_tsv", "tads_tsv"}
         boundaries_tsv 和 tads_tsv 是 callable(window_bp) → str
     """
-    basename = sample_name if mcool_path is None else _os.path.basename(mcool_path).split('.')[0]
+    basename = sample_name if mcool_path is None else cooler_basename(mcool_path)
     res_str = str(resolution)
     
     def boundaries_tsv(window_bp: int) -> str:
@@ -497,17 +502,17 @@ def loop(
     Stage 1 Loop 产物路径 helper
     
     产物命名(process_loops 实际输出):
-    - loops: {output_dir}/{basename}.{res_k}k.loops.txt
+    - loops: {output_dir}/{basename}.{label}.loops.txt
     
     basename = mcool_path.split('.')[0](如 '50_1_1000'),不是 sample_name
     
     Returns:
         dict: {"basename", "loops_txt"}
     """
-    res_k = resolution // 1000
+    label = resolution_label(resolution)
     return {
         "basename": basename,
-        "loops_txt": _os.path.join(output_dir, f"{basename}.{res_k}k.loops.txt"),
+        "loops_txt": _os.path.join(output_dir, f"{basename}.{label}.loops.txt"),
     }
 
 

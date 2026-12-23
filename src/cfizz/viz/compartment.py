@@ -22,6 +22,7 @@ from .plot_style import (
 )
 
 from cfizz.analyze.compartment import process_compartment
+from cfizz.io.paths import resolution_label
 
 
 def calculate_chromosome_data(
@@ -35,35 +36,32 @@ def calculate_chromosome_data(
     force_recompute: bool = False,
     load_only: bool = False,
 ) -> Tuple[pd.DataFrame, np.ndarray]:
-    res_str = "1.0M" if resolution == 1_000_000 else f"{resolution // 1000}k"
-    eig_file = os.path.join(output_dir, f'1_1.{sample_name}.{res_str}.E1.tsv')
-    prefix = f"{sample_name}_{res_str}_{chrom}_whole"
-    oe_file = os.path.join(output_dir, f"1_3.{prefix}.observed_expected_normalized.txt")
-    
+    from cfizz.io.paths import compartment as compartment_paths
+
+    paths = compartment_paths(sample_name, output_dir, chrom, resolution)
+    eig_file = paths["eig_tsv"]
+    oe_file = paths["oe_npy"]
+
+    def _load_cached():
+        eig_df = pd.read_csv(eig_file, sep='\t', dtype={'chrom': str})
+        return eig_df[eig_df['chrom'] == chrom].copy(), np.load(oe_file)
+
     # load_only 模式：只读取，不计算
     if load_only:
         if os.path.exists(eig_file) and os.path.exists(oe_file):
             print(f"\n[load_only] 加载已有计算结果: {output_dir}")
             try:
-                eig_df = pd.read_csv(eig_file, sep='\t')
-                oe_matrix = np.loadtxt(oe_file)
-                return eig_df, oe_matrix
+                return _load_cached()
             except Exception as e:
-                raise FileNotFoundError(f"load_only 模式：无法加载 {eig_file} 或 {oe_file}: {e}")
-        else:
-            raise FileNotFoundError(f"load_only 模式：文件不存在 - {eig_file} 或 {oe_file}")
-    
-    # 检查缓存
-    if os.path.exists(eig_file) and os.path.exists(oe_file) and not force_recompute:
-        print(f"\n发现已存在的计算结果，直接加载...")
-        try:
-            eig_df = pd.read_csv(eig_file, sep='\t')
-            oe_matrix = np.loadtxt(oe_file)
-            return eig_df, oe_matrix
-        except Exception as e:
-            print(f"加载已有结果时出错: {str(e)}")
-            print("将重新计算...")
-    
+                raise FileNotFoundError(
+                    f"load_only 模式：无法加载 {eig_file} 或 {oe_file}: {e}"
+                )
+        raise FileNotFoundError(
+            f"load_only 模式：文件不存在 - {eig_file} 或 {oe_file}"
+        )
+
+    # Only load_only explicitly trusts precomputed files. A matching sample
+    # name alone does not identify a source, phasing track or component count.
     # 计算 compartment
     print(f"\n开始计算 compartment...")
     eig_df = process_compartment(
@@ -71,7 +69,9 @@ def calculate_chromosome_data(
         resolution=resolution,
         fasta_path=fasta_path,
         output_dir=output_dir,
-        n_eigs=n_eigs
+        n_eigs=n_eigs,
+        sample_name=sample_name,
+        force_recompute=force_recompute,
     )
     
     # 计算 O/E 矩阵（带 npy 缓存）
@@ -94,7 +94,7 @@ def calculate_chromosome_data(
         else:
             print(f"{key}: {value}")
     
-    return eig_df, oe_matrix
+    return eig_df[eig_df['chrom'] == chrom].copy(), oe_matrix
 
 
 def plot_heatmap_with_e1(
@@ -135,23 +135,18 @@ def plot_heatmap_with_e1(
     na_count = e1_df['E1'].isna().sum()
     if na_count > 0:
         print(f"警告：E1 数据中存在 {na_count} 个空值")
-        e1_df['E1'] = e1_df['E1'].fillna(0)
-        print("已将空值填充为 0")
+        print("空值保留为绘图空缺")
     
     # 确保数据对齐
-    if len(e1_df) != oe_matrix.shape[0]:
-        print(f"警告：O/E 矩阵行数({oe_matrix.shape[0]})与 E1 数据长度({len(e1_df)})不匹配")
-        min_len = min(len(e1_df), oe_matrix.shape[0])
-        e1_df = e1_df.iloc[:min_len]
-        oe_matrix = oe_matrix[:min_len, :min_len]
-        print(f"已截取前{min_len}个 bin 的数据")
+    if oe_matrix.shape != (len(e1_df), len(e1_df)):
+        raise ValueError("O/E matrix and E1 track must share the same complete bin axis")
     
     # 设置统一的绘图样式
     setup_plot_style()
     
     if cmap is None:
         cmap = LinearSegmentedColormap.from_list('custom_coolwarm', ['blue', 'white', 'red'])
-        cmap.set_bad(color='#EEEEEE')
+        cmap = cmap.with_extremes(bad='#EEEEEE')
     
     # 设置布局
     layout = calculate_heatmap_layout(
@@ -252,7 +247,7 @@ def plot_compartment(
     Parameters
     ----------
     eig_tsv_path : str
-        预计算的 eigenvector.{res}.tsv 路径(从 2_1_compartment_calculation 产物)
+        预计算的 eigenvector.{sample}.{res}.tsv 路径(从 2_1_compartment_calculation 产物)
     oe_npy_path : str
         预计算的 {sample}_{chrom}_{res}.oe.npy 路径
     output_dir : str
@@ -280,43 +275,31 @@ def plot_compartment(
     """
     os.makedirs(output_dir, exist_ok=True)
     
-    if end_pos is None:
-        import numpy as np
-        first_oe = np.load(oe_npy_path)
-        end_pos = first_oe.shape[0] * resolution
-    
-    # 直接调 slice_compartment_region(纯计算,单 sample)
-    results = [slice_compartment_region((
-        eig_tsv_path, oe_npy_path, sample_name, 0,  # idx=0
+    result = slice_compartment_region((
+        eig_tsv_path, oe_npy_path, sample_name, 0,
         chrom, resolution, start_pos, end_pos, output_dir, 3
-    ))]
-    
-    # 拼图 + save(只调可视化函数)
-    from .plot_style import calculate_heatmap_layout
-    layout = calculate_heatmap_layout(
-        n_plots=1, plot_size=plot_size, has_bar=True,
-        bar_height_ratio=bar_height_ratio, margin_bottom=0.4
-    )
+    ))
+    if result['status'] != 'success':
+        return {**result, 'chrom': chrom, 'resolution': resolution, 'output_file': None}
+    start_pos, end_pos = result['extent']
     # 实际生产文件名
-    res_str = "1.0M" if resolution == 1_000_000 else f"{resolution//1000}k"
-    start_str = f"{start_pos//1_000_000}M" if start_pos >= 1_000_000 else f"{start_pos//1000}k"
-    end_str = f"{end_pos//1_000_000}M" if end_pos >= 1_000_000 else f"{end_pos//1000}k"
+    res_str = resolution_label(resolution)
+    start_str = resolution_label(start_pos) if start_pos else "0k"
+    end_str = resolution_label(end_pos)
     output_prefix = os.path.join(output_dir, f"{sample_name}_{chrom}_{res_str}_{start_str}-{end_str}")
     
-    result = results[0]
-    if result['status'] == 'success':
-        plot_heatmap_with_e1(
-            oe_matrix=result['oe_matrix'],
-            e1_df=result['eig_df'],
-            chrom=chrom,
-            start=start_pos,
-            end=end_pos,
-            output_prefix=output_prefix,
-            vmin=vmin, vmax=vmax,
-            plot_size=plot_size,
-            bar_height_ratio=bar_height_ratio
-        )
-    
+    plot_heatmap_with_e1(
+        oe_matrix=result['oe_matrix'],
+        e1_df=result['eig_df'],
+        chrom=chrom,
+        start=start_pos,
+        end=end_pos,
+        output_prefix=output_prefix,
+        vmin=vmin, vmax=vmax,
+        plot_size=plot_size,
+        bar_height_ratio=bar_height_ratio
+    )
+
     return {
         'status': result['status'],
         'output_file': f"{output_prefix}.png",
@@ -427,7 +410,7 @@ def slice_compartment_region(args):
       - **不调任何计算函数**(calculate_chromosome_data)
       - **不调任何 hicviz 函数**
       - 输入: 
-          - eig_tsv_path: 预计算的 eigenvector.{res}.tsv 路径(从 calculate_chromosome_data 产物)
+          - eig_tsv_path: 预计算的 eigenvector.{sample}.{res}.tsv 路径(从 calculate_chromosome_data 产物)
           - oe_npy_path: 预计算的 {sample}_{chrom}_{res}.oe.npy 路径(从 calculate_chromosome_data 产物)
       - 输出: 切片后的 region_eig_df + region_oe_matrix
       - 附加: idx 用于多 sample 并行结果排序
@@ -441,33 +424,38 @@ def slice_compartment_region(args):
         eig_tsv_path, oe_npy_path, sample_name, idx, chrom, resolution, start_pos, end_pos, output_dir, n_eigs, _force_recompute_unused = args
     
     try:
-        # 读 eigenvector.tsv(全基因组)
-        eig_df = pd.read_csv(eig_tsv_path, sep='\t')
-        
-        # 读 O/E npy(单 chr 全矩阵)
-        oe_matrix = np.load(oe_npy_path)
-        
-        # 提取对应区域的 eig_df
-        region_eig_df = eig_df[
-            (eig_df['chrom'] == chrom) & 
-            (eig_df['start'] >= start_pos) & 
-            (eig_df['end'] <= end_pos)
+        eig_df = pd.read_csv(eig_tsv_path, sep='\t', dtype={'chrom': str})
+        oe_matrix = np.load(oe_npy_path, mmap_mode='r', allow_pickle=False)
+        if oe_matrix.ndim != 2 or oe_matrix.shape[0] != oe_matrix.shape[1]:
+            raise ValueError("O/E matrix must be square")
+        if resolution <= 0:
+            raise ValueError("resolution must be positive")
+        # Use every bin overlapping [start, end), including a partial last bin.
+        n = oe_matrix.shape[0]
+        start_pos = max(0, start_pos) if start_pos is not None else 0
+        end_pos = min(n * resolution, end_pos) if end_pos is not None else n * resolution
+        if start_pos >= end_pos:
+            raise ValueError("Requested region does not overlap the matrix")
+        lo = start_pos // resolution
+        hi = (end_pos + resolution - 1) // resolution
+        region_eig_df = eig_df.loc[
+            (eig_df['chrom'] == chrom) & (eig_df['start'] < end_pos)
+            & (eig_df['end'] > start_pos)
         ].copy()
-        
-        # 提取对应区域的 O/E 矩阵
-        start_bin = start_pos // resolution
-        end_bin = end_pos // resolution
-        region_oe_matrix = oe_matrix[start_bin:end_bin, start_bin:end_bin]
-        
-        # 确保数据对齐
-        if len(region_eig_df) != region_oe_matrix.shape[0]:
-            min_len = min(len(region_eig_df), region_oe_matrix.shape[0])
-            region_eig_df = region_eig_df.iloc[:min_len]
-            region_oe_matrix = region_oe_matrix[:min_len, :min_len]
-        
+        starts = np.arange(lo, hi) * resolution
+        ends = region_eig_df['end'].to_numpy()
+        if (not np.array_equal(region_eig_df['start'].to_numpy(), starts)
+                or not np.array_equal(ends[:-1], starts[:-1] + resolution)
+                or not starts[-1] < ends[-1] <= starts[-1] + resolution
+                or (hi < n and ends[-1] != starts[-1] + resolution)):
+            raise ValueError("O/E matrix and E1 track disagree on the requested bin axis")
+        # Detach the small slice so the full chromosome mapping can close.
+        region_oe_matrix = np.array(oe_matrix[lo:hi, lo:hi], copy=True)
+
         return {
             'status': 'success',
             'eig_df': region_eig_df,
+            'extent': (int(starts[0]), int(ends[-1])),
             'oe_matrix': region_oe_matrix,
             'sample_name': sample_name,
             'idx': idx
@@ -519,14 +507,14 @@ def plot_multi_compartment(
     
     # 创建颜色映射
     cmap = LinearSegmentedColormap.from_list('custom_coolwarm', ['blue', 'white', 'red'])
-    cmap.set_bad(color='#EEEEEE')
+    cmap = cmap.with_extremes(bad='#EEEEEE')
     
     # 计算全局 E1 范围
     e1_max = None
     for result in results:
         if result['status'] == 'success':
             current_max = max(abs(result['eig_df']['E1'].min()), abs(result['eig_df']['E1'].max()))
-            if e1_max is None or current_max > e1_max:
+            if np.isfinite(current_max) and current_max > (e1_max or 0):
                 e1_max = current_max
     
     # 向上取 0.5 的整数倍
@@ -639,7 +627,7 @@ def generate_multi_compartment(
     Parameters
     ----------
     eig_tsv_paths : List[str]
-        预计算的 eigenvector.{res}.tsv 路径列表(每个 sample 一个)
+        预计算的 eigenvector.{sample}.{res}.tsv 路径列表(每个 sample 一个)
     oe_npy_paths : List[str]
         预计算的 npy 路径列表(每个 sample 一个)
     output_dir : str
@@ -673,13 +661,9 @@ def generate_multi_compartment(
     
     os.makedirs(output_dir, exist_ok=True)
     
-    # 默认 region
-    if start_pos is None:
-        start_pos = 0
-    if end_pos is None:
-        first_oe = np.load(oe_npy_paths[0])
-        end_pos = first_oe.shape[0] * resolution
-    
+    if not eig_tsv_paths or not (len(eig_tsv_paths) == len(oe_npy_paths) == len(sample_names)):
+        raise ValueError("Provide one E1 track and O/E matrix per sample")
+
     # 准备并行切片参数(只 IO + 切片,无需 ProcessPool)
     args = [
         (eig_tsv_paths[i], oe_npy_paths[i], sample_names[i], i, chrom, resolution,
@@ -696,11 +680,17 @@ def generate_multi_compartment(
     
     # 按 idx 排序
     results.sort(key=lambda x: x['idx'])
+    extents = {r['extent'] for r in results if r['status'] == 'success'}
+    if not extents:
+        return {'status': 'error', 'output_prefix': None, 'results': results}
+    if len(extents) > 1:
+        raise ValueError("Compartment plots require the same genomic interval across samples")
+    start_pos, end_pos = extents.pop()
     
     # 生成输出 prefix
-    res_str = "1.0M" if resolution == 1_000_000 else f"{resolution//1000}k"
-    start_str = f"{start_pos//1_000_000}M" if start_pos >= 1_000_000 else f"{start_pos//1000}k"
-    end_str = f"{end_pos//1_000_000}M" if end_pos >= 1_000_000 else f"{end_pos//1000}k"
+    res_str = resolution_label(resolution)
+    start_str = resolution_label(start_pos) if start_pos else "0k"
+    end_str = resolution_label(end_pos)
     group_prefix = f"{group_name}_" if group_name else ""
     output_prefix = os.path.join(output_dir, f'{group_prefix}multi_compartment_{res_str}_{chrom}_{start_str}-{end_str}')
     
@@ -716,7 +706,7 @@ def generate_multi_compartment(
     )
     
     return {
-        'status': 'success',
+        'status': 'success' if all(r['status'] == 'success' for r in results) else 'partial',
         'output_prefix': output_prefix,
         'results': results
     }

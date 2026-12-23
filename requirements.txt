@@ -7,7 +7,8 @@
 # 核心 conda 依赖请用 environment.yml(已含 numpy/pandas/cooler 等)。
 
 # === Loop detection(pyHICCUPS CLI,conda 装不到) ===
-hicpeaks>=0.3.0
+hicpeaks>=0.3.9
+statsmodels>=0.13
 
 # === 绘图文本自动避让(conda 没装,cfizz viz 用 matplotlib 时建议装) ===
 adjustText>=1.0

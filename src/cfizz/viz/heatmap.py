@@ -12,6 +12,7 @@ from matplotlib.collections import QuadMesh
 import itertools
 from typing import Optional, List, Tuple
 
+from cfizz.io.cooler import open_cooler
 from cfizz.viz.layout import (
     setup_plot_style,
     calculate_heatmap_layout,
@@ -337,10 +338,7 @@ def generate_multi_heatmap(
     # 如果 end_pos 为 None，从第一个 mcool 文件获取染色体长度
     _end_pos = end_pos
     if _end_pos is None and file_paths:
-        import cooler
-        fp0 = file_paths[0]
-        res_uri = f"{fp0}::/resolutions/{resolution}" if fp0.endswith('.mcool') else fp0
-        clr = cooler.Cooler(res_uri)
+        clr = open_cooler(file_paths[0], resolution)
         _end_pos = clr.chromsizes[chrom]
     
     if output_prefix is None:
@@ -479,26 +477,19 @@ def read_matrix_from_cooler(file_path, resolution, chrom, start_pos, end_pos, ba
         np.ndarray or None: 读取的矩阵，如果读取失败则返回None
     """
     import contextlib, io
-    import cooler
     try:
-        if file_path.endswith('.mcool'):
-            res_uri = f"{file_path}::/resolutions/{resolution}"
-            clr = cooler.Cooler(res_uri)
-        else:
-            clr = cooler.Cooler(file_path)
-        chrom_length = clr.chromsizes[chrom]
-        start_pos = max(0, start_pos)
-        end_pos = min(chrom_length, end_pos) if end_pos is not None else chrom_length
-        start_bin = start_pos // clr.binsize
-        end_bin = end_pos // clr.binsize
-        if suppress_stderr:
-            with contextlib.redirect_stderr(io.StringIO()):
-                M = clr.matrix(balance=balance, sparse=False).fetch((chrom, start_bin*clr.binsize, end_bin*clr.binsize))
-        else:
-            M = clr.matrix(balance=balance, sparse=False).fetch((chrom, start_bin*clr.binsize, end_bin*clr.binsize))
-        M[np.isnan(M)] = 0
-        return M
-    except Exception as e:
+        with (contextlib.redirect_stderr(io.StringIO()) if suppress_stderr else contextlib.nullcontext()):
+            clr = open_cooler(file_path, resolution)
+            length = int(clr.chromsizes[chrom])
+            start = max(0, start_pos)
+            end = min(length, end_pos) if end_pos is not None else length
+            if start >= end:
+                return None
+            # Cooler includes the last intersecting bin, even if it is partial.
+            matrix = clr.matrix(balance=balance, sparse=False).fetch((chrom, start, end))
+        matrix[np.isnan(matrix)] = 0
+        return matrix
+    except (OSError, ValueError, KeyError):
         return None
 
 

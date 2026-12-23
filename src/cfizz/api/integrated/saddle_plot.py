@@ -11,10 +11,15 @@ from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec
 from matplotlib.colors import Normalize, LogNorm
 from matplotlib import ticker
 from cytoolz import merge
+import os
 import pandas as pd
 import cooltools
 import cooler
-import pickle
+import hashlib
+import json
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
+from cfizz.io.cooler import open_cooler, source_identity
 from pathlib import Path
 from typing import List, Dict, Optional, Any
 import warnings
@@ -287,7 +292,10 @@ def calculate_saddle_matrix(
         tuple: (interaction_sum, interaction_count) 相互作用总和矩阵和计数矩阵
     """
     # 计算期望值
-    cvd = cooltools.expected_cis(
+    if contact_type not in ("cis", "trans"):
+        raise ValueError("contact_type must be cis or trans")
+    expected = cooltools.expected_cis if contact_type == "cis" else cooltools.expected_trans
+    cvd = expected(
         clr=clr,
         view_df=view_df,
         nproc=nproc
@@ -543,8 +551,9 @@ def clear_saddle_cache(cache_dir: str = "cache"):
     """
     cache_dir = Path(cache_dir)
     if cache_dir.exists():
-        for cache_file in cache_dir.glob("*.pkl"):
-            cache_file.unlink()
+        for pattern in ("*_saddle_*.pkl", "saddle-*.npz"):
+            for cache_file in cache_dir.glob(pattern):
+                cache_file.unlink()
         print(f"已清除缓存目录: {cache_dir}")
     else:
         print(f"缓存目录不存在: {cache_dir}")
@@ -565,45 +574,36 @@ def process_saddle_sample(args):
         cache_dir = Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
         
-        # 生成缓存文件名
-        cache_file = cache_dir / f"{sample_name}_saddle_data.pkl"
-        
-        # 尝试从缓存读取数据
+        track = pd.read_csv(eigenvector_file, sep="\t", dtype={"chrom": str},
+                            usecols=["chrom", "start", "end", "E1"])
+        track = track[["chrom", "start", "end", "E1"]]
+        # The last chromosome bin can be shorter than the fixed resolution.
+        resolution = int((track.end - track.start).max())
+        clr = open_cooler(cool_file, resolution)
+        key = dict(source=source_identity(clr.filename), group=clr.root,
+                   track=hashlib.sha256(track.to_csv(index=False).encode()).hexdigest(),
+                   n_bins=int(n_bins), contact_type=contact_type, cooltools=cooltools.__version__)
+        digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        cache_file = cache_dir / f"saddle-{digest}.npz"
+        saddledata = None
         if cache_file.exists():
             try:
-                with open(cache_file, 'rb') as f:
-                    saddledata = pickle.load(f)
-                print(f"从缓存加载数据成功: {cache_file}")
-            except Exception as e:
-                print(f"读取缓存文件失败: {e}")
-                saddledata = None
-        else:
-            saddledata = None
-        
-        # 如果缓存不存在或读取失败，重新计算
+                with np.load(cache_file, allow_pickle=False) as data:
+                    saddledata = data["saddle"]
+            except (OSError, EOFError, ValueError, KeyError, BadZipFile):
+                pass
         if saddledata is None:
-            # 加载数据
-            clr = cooler.Cooler(cool_file)
-            eigenvector_track = pd.read_csv(eigenvector_file, sep='\t')[['chrom', 'start', 'end', 'E1']]
-            
-            # 计算鞍形矩阵
-            interaction_sum, interaction_count = calculate_saddle_matrix(
-                clr=clr,
-                track=eigenvector_track,
-                n_bins=n_bins,
-                contact_type=contact_type,
-                nproc=nproc
-            )
-            saddledata = interaction_sum / interaction_count
-            
-            # 保存到缓存
+            total, count = calculate_saddle_matrix(
+                clr=clr, track=track, n_bins=n_bins, contact_type=contact_type, nproc=nproc)
+            saddledata = np.divide(total, count, out=np.full(total.shape, np.nan), where=count > 0)
             try:
-                with open(cache_file, 'wb') as f:
-                    pickle.dump(saddledata, f)
-                print(f"数据已保存到缓存: {cache_file}")
-            except Exception as e:
-                print(f"保存缓存文件失败: {e}")
-        
+                with TemporaryDirectory(dir=cache_dir) as tmp:
+                    staged = Path(tmp) / cache_file.name
+                    np.savez(staged, saddle=saddledata)
+                    staged.replace(cache_file)
+            except OSError as exc:
+                warnings.warn(f"Could not save saddle cache: {exc}", stacklevel=2)
+
         return {
             'status': 'success',
             'saddledata': saddledata,

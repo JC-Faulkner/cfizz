@@ -15,7 +15,7 @@ Example 5_2: Primary Analysis Visualization
 
 可视化区域(chr17 demo mcool):
   - Heatmap/TAD/Loop: chr17:10_000_000 - 12_000_000 (2Mb @ 10kb)
-  - Compartment: chr17 全染色体 (0-83M, 100kb)
+  - Compartment: chr17 示例范围 (0-83M, 100kb)
 
 设计哲学:
   - 只用 viz / api 层，不动任何 analyze 层
@@ -26,13 +26,15 @@ Example 5_2: Primary Analysis Visualization
 
 import sys
 import os
-# 脚本位于 cfizz/examples/<name>.py → 上 3 层 (到 /mnt/g/2_0_demo/)到 cfizz/
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+# 脚本位于 cfizz/examples/<name>.py → 把仓库的 src/ 加入 sys.path
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import time
 
 import matplotlib
 matplotlib.use('Agg')
+from cfizz.io.paths import cooler_basename
 
 
 # === 数据(相对路径) ===
@@ -42,8 +44,8 @@ OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
 # 5_1/5_2 共用一个 output 目录(因为 5_2 读 5_1 产物)
 OUTPUT_DIR = os.path.join(OUTPUT_ROOT, "5_1_primary_analysis_template")
 
-# FASTA: 直接用绝对路径 (5_2 暂不用,保留供未来扩展)
-FASTA_PATH = "/mnt/g/2_0_demo/1_0_support/hg38.fa"  # ⚠️ 用户需自己准备 (3GB)
+# FASTA: 5_2 暂不使用, 保留供未来扩展
+FASTA_PATH = os.environ.get("CFIZZ_FASTA", "/path/to/hg38.fa")
 
 # === 双 sample (hiPSC demo) ===
 SAMPLES = {
@@ -167,7 +169,7 @@ def visualize_heatmap(samples, viz_dir):
             output=output,
             n_tracks=0,
             dpi=300,
-            width_cm=8.0,
+            width_cm=6.0,
         )
         elapsed = time.time() - start
         results.append(("quick_plot_integrated", 'success', elapsed))
@@ -184,9 +186,9 @@ def visualize_compartment(samples, viz_dir, comp_dir):
 
     """
     可视化 Compartment(单 sample + 多 sample)
-    范围:chr17 全染色体(0 - 83M), res=100kb
+    范围:chr17 示例范围(0 - 83M), res=100kb
     流程:
-      1. load_or_compute_oe_matrix(force_recompute=True) 算 O/E 矩阵(缓存 npy)
+      1. load_or_compute_oe_matrix() 算 O/E 矩阵(缓存 npy)
       2. plot_compartment 单 sample 画图(读路径)
       3. generate_multi_compartment 多 sample 画图(读路径列表)
     """
@@ -199,7 +201,7 @@ def visualize_compartment(samples, viz_dir, comp_dir):
     results = []
     chrom = "chr17"
     start_pos = 0
-    end_pos = 83_000_000  # chr17 全长(chr17 demo mcool 仅此 chr)
+    end_pos = 83_000_000  # 固定展示 0–83 Mb，设为 None 可覆盖末尾不足一个 bin 的区段
     resolution = 100_000
 
     # 准备多 sample 数据
@@ -213,13 +215,16 @@ def visualize_compartment(samples, viz_dir, comp_dir):
         os.makedirs(sample_viz_dir, exist_ok=True)
 
         # Step A: 5_1 已算的 eigenvector 路径(只读不重算)
-        eig_path = f"{comp_dir}/{sample_name}/eigenvector.100k.tsv"
+        from cfizz.io.paths import compartment as compartment_paths
+        eig_path = compartment_paths(
+            sample_name, os.path.join(comp_dir, sample_name), chrom, resolution
+        )["eig_tsv"]
         if not os.path.exists(eig_path):
             print(f"  ❌ {sample_name}: 5_1 eigenvector 缺失: {eig_path}")
             results.append((sample_name, 'error', 0))
             continue
 
-        # Step B: 调 load_or_compute_oe_matrix(force_recompute=True)算 O/E 矩阵
+        # Step B: 调 load_or_compute_oe_matrix()算 O/E 矩阵
         # 缓存到 sample_viz_dir(避免污染 5_1 的 1_computation 目录)
         start = time.time()
         try:
@@ -230,19 +235,18 @@ def visualize_compartment(samples, viz_dir, comp_dir):
                 output_dir=sample_viz_dir,
                 sample_name=sample_name,
                 balance=False,
-                force_recompute=True,  # 5_2 自己算,5_1 没算,跟 2_1 无依赖
+                force_recompute=False,  # 校验数据来源、分辨率与 balance 后复用缓存
             )
             print(f"  [{sample_name}] O/E 矩阵 shape: {oe_matrix.shape}, "
                   f"elapsed: {time.time()-start:.1f}s")
 
             # Step C: oe.npy 路径(给 plot_compartment 用)
-            oe_npy_path = os.path.join(
-                sample_viz_dir,
-                f"{sample_name}_{chrom}_{resolution//1000}k.oe.npy"
-            )
+            oe_npy_path = compartment_paths(
+                sample_name, sample_viz_dir, chrom, resolution
+            )["oe_npy"]
 
             # Step D: 画图(plot_compartment 自己内部读路径 + 切片)
-            plot_compartment(
+            plot_result = plot_compartment(
                 eig_tsv_path=eig_path,
                 oe_npy_path=oe_npy_path,
                 output_dir=sample_viz_dir,
@@ -252,6 +256,8 @@ def visualize_compartment(samples, viz_dir, comp_dir):
                 end_pos=end_pos,
                 sample_name=sample_name,
             )
+            if plot_result["status"] != "success":
+                raise ValueError(plot_result["error"])
             elapsed = time.time() - start
             results.append((sample_name, 'success', elapsed))
             print(f"  ✅ {sample_name}: {elapsed:.1f}s")
@@ -271,7 +277,7 @@ def visualize_compartment(samples, viz_dir, comp_dir):
         os.makedirs(multi_viz_dir, exist_ok=True)
         start = time.time()
         try:
-            generate_multi_compartment(
+            multi_result = generate_multi_compartment(
                 eig_tsv_paths=multi_eig_paths,
                 oe_npy_paths=multi_oe_paths,
                 output_dir=multi_viz_dir,
@@ -282,6 +288,8 @@ def visualize_compartment(samples, viz_dir, comp_dir):
                 end_pos=end_pos,
                 plot_size=4
             )
+            if multi_result["status"] != "success":
+                raise ValueError([r.get("error") for r in multi_result["results"] if "error" in r])
             elapsed = time.time() - start
             results.append(("multi", 'success', elapsed))
             print(f"  ✅ multi: {elapsed:.1f}s")
@@ -313,7 +321,7 @@ def visualize_tad(samples, viz_dir, tad_dir):
     # 收集所有 sample 的 insulation paths
     valid_pairs = []
     for sample_name, mcool_path in samples.items():
-        insulation_path = f"{tad_dir}/{sample_name}/1_0.{os.path.basename(mcool_path).split('.')[0]}.{resolution}.insulation.tsv"
+        insulation_path = f"{tad_dir}/{sample_name}/1_0.{cooler_basename(mcool_path)}.{resolution}.insulation.tsv"
         if os.path.exists(insulation_path):
             valid_pairs.append((sample_name, mcool_path, insulation_path))
 
@@ -334,13 +342,13 @@ def visualize_tad(samples, viz_dir, tad_dir):
                     'name': sample_name,
                     'insulation_path': insulation_path,
                     'window_size': window_size,
-                    'boundary_cmap': 'Blues_r',
+                    'boundary_cmap': 'Blues',
                     'boundary_alpha': 0.9
                 }],
                 tracks=[],
                 region=GenomeRange(chrom=chrom, start=start_pos, end=end_pos),
                 output=output,
-                width_cm=8,
+                width_cm=6,
                 gap_cm=0.2,
                 left_margin_cm=1.0,
                 right_margin_cm=2.0,
@@ -374,7 +382,7 @@ def visualize_tad(samples, viz_dir, tad_dir):
                     'flip_vertical': flip,
                     'insulation_path': insulation_path,  # 各自用自己的 boundary
                     'window_size': window_size,
-                    'boundary_cmap': 'Blues_r',
+                    'boundary_cmap': 'Blues',
                     'boundary_alpha': 0.9
                 })
             
@@ -384,7 +392,7 @@ def visualize_tad(samples, viz_dir, tad_dir):
                 tracks=[],
                 region=GenomeRange(chrom=chrom, start=start_pos, end=end_pos),
                 output=output,
-                width_cm=8,
+                width_cm=6,
                 gap_cm=0.2,
                 left_margin_cm=1.0,
                 right_margin_cm=2.0,
@@ -425,7 +433,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
         os.makedirs(sample_viz_dir, exist_ok=True)
 
         # Loop 实际产物路径(固定用 10k 的 loops 文件)
-        loops_path = f"{loop_dir}/{sample_name}/{os.path.basename(mcool_path).split('.')[0]}.10k.loops.txt"
+        loops_path = f"{loop_dir}/{sample_name}/{cooler_basename(mcool_path)}.10k.loops.txt"
 
         if not os.path.exists(loops_path):
             print(f"  ❌ {sample_name}: loops.txt 缺失: {loops_path}")
@@ -445,7 +453,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
                 resolution=resolution,
                 loop_color='blue',
                 loop_alpha=0.6,
-                loop_size=2,
+                loop_size=8,
                 balance=False,
             )
             elapsed = time.time() - start
@@ -461,7 +469,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
     os.makedirs(multi_viz_dir, exist_ok=True)
     valid_pairs = []
     for sample_name, mcool_path in samples.items():
-        loops_path = f"{loop_dir}/{sample_name}/{os.path.basename(mcool_path).split('.')[0]}.10k.loops.txt"
+        loops_path = f"{loop_dir}/{sample_name}/{cooler_basename(mcool_path)}.10k.loops.txt"
         if os.path.exists(loops_path) and os.path.getsize(loops_path) > 0:
             valid_pairs.append((sample_name, mcool_path, loops_path))
 
@@ -480,7 +488,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
                 resolution=resolution,
                 loop_color='blue',
                 loop_alpha=0.6,
-                loop_size=2,
+                loop_size=8,
                 balance=False,
                 plot_size=4,
             )
@@ -513,7 +521,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
                     'loops_path': loops_path,
                     'loop_color': 'blue',
                     'loop_alpha': 0.8,
-                    'loop_size': 15,
+                    'loop_size': 8,
                 })
             output = f"{qp_viz_dir}/quick_plot_integrated"
             quick_plot_integrated(
@@ -522,7 +530,7 @@ def visualize_loop(samples, viz_dir, loop_dir):
                 output=output,
                 n_tracks=0,
                 dpi=3000,
-                width_cm=8.0,
+                width_cm=6.0,
             )
             elapsed = time.time() - start
             results.append(("quick_plot_integrated", 'success', elapsed))
@@ -547,7 +555,7 @@ def main():
     print()
     print("4 个块,13 个可视化(已有产物会跳过):")
     print("  1. Heatmap         (chr17:10-12M, 10kb)  3 个: hiPSC_var, hiPSC_nor, multi")
-    print("  2. Compartment     (chr17 全染色体, 100kb)     3 个: hiPSC_var, hiPSC_nor, multi")
+    print("  2. Compartment     (chr17 示例范围, 100kb)     3 个: hiPSC_var, hiPSC_nor, multi")
     print("  3. TAD             (chr17:43.5-44.5M, 10kb)  3 个: hiPSC_var, hiPSC_nor, multi")
     print("  4. Loop            (chr17:10-12M, 10kb)  4 个: hiPSC_var, hiPSC_nor, multi, quick_plot_integrated")
     print()

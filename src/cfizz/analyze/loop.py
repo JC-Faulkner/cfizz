@@ -343,6 +343,11 @@ def call_loops(
         str: 输出文件路径
     """
     import subprocess
+    import shutil
+    import sys
+    from importlib.metadata import distribution, PackageNotFoundError
+    from tempfile import TemporaryDirectory
+    from cfizz.io.cooler import open_cooler
     from pathlib import Path
     from cfizz.utils.coordinates import ensure_dir
     
@@ -355,11 +360,25 @@ def call_loops(
     output_file = Path(output_file)
     ensure_dir(output_file.parent)
     
-    # 构建pyHICCUPS命令
+    clr = open_cooler(input_cool, resolution)
+    # A venv may inherit the package from a base environment without inheriting
+    # its bin directory. Use the script belonging to the importable distribution.
+    try:
+        dist = distribution("hicpeaks")
+        installed = next((dist.locate_file(item).resolve() for item in dist.files or ()
+                          if item.name == "pyHICCUPS"), None)
+    except PackageNotFoundError:
+        installed = None
+    if installed is not None and installed.is_file():
+        command = [sys.executable, str(Path(__file__).with_name("_hiccups.py")), str(installed)]
+    else:
+        executable = shutil.which("pyHICCUPS")
+        if not executable:
+            raise FileNotFoundError("pyHICCUPS is required for loop calling. Install HiCPeaks.")
+        command = [executable]
     cmd = [
-        "pyHICCUPS",
-        "-O", str(output_file),
-        "-p", f"{input_cool}::/resolutions/{resolution}",
+        *command,
+        "-p", clr.uri,
         "--pw", *map(str, peak_widths),
         "--ww", *map(str, window_widths),
         "--nproc", str(nproc)
@@ -368,17 +387,23 @@ def call_loops(
     if only_anchors:
         cmd.append("--only-anchors")
     
-    if verbose:
-        print(f"运行命令: {' '.join(cmd)}")
-    
-    # 执行命令
-    try:
-        subprocess.run(cmd, check=True)
+    # A failed caller must never leave a stale or half-written result as a new run.
+    with TemporaryDirectory(dir=output_file.parent) as tmp:
+        staged = Path(tmp) / output_file.name
+        cmd.extend(["-O", str(staged), "--logFile", str(output_file) + ".log"])
         if verbose:
-            print(f"Loop检测完成，结果保存在: {output_file}")
-        return str(output_file)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"pyHICCUPS运行失败: {str(e)}")
+            print(f"运行命令: {' '.join(cmd)}")
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"pyHICCUPS运行失败: {exc}") from exc
+        if not staged.is_file():
+            raise RuntimeError(f"pyHICCUPS produced no output for {clr.uri}")
+        # An empty file is valid when no loops pass the filters.
+        staged.replace(output_file)
+    if verbose:
+        print(f"Loop检测完成，结果保存在: {output_file}")
+    return str(output_file)
 
 
 def process_loops(
@@ -408,7 +433,6 @@ def process_loops(
     返回:
         str: 输出文件路径
     """
-    import os
     from cfizz.utils.coordinates import ensure_dir
     
     if peak_widths is None:
@@ -420,12 +444,10 @@ def process_loops(
     ensure_dir(output_dir)
     
     # 构建输出文件路径
-    basename = os.path.basename(mcool_path).split('.')[0]
-    output_file = os.path.join(
-        output_dir,
-        f"{basename}.{resolution//1000}k.loops.txt"
-    )
-    
+    from cfizz.io.paths import cooler_basename, loop
+    basename = cooler_basename(mcool_path)
+    output_file = loop(basename, output_dir, resolution)["loops_txt"]
+
     if verbose:
         print(f"\n开始检测染色质环...")
     
@@ -460,12 +482,10 @@ import matplotlib.pyplot as plt
 import logging
 
 
-# 配色方案 (a_6 配色)
+# 配色方案 (双向独立分析 - 二分类)
 LOOP_COLORS = {
     'Stable': '#264653',      # 深青色
-    'Low_FE': '#299D92',      # 青色
-    'Medium_FE': '#F2A361',   # 橙色
-    'High_FE': '#E66F51'      # 红橙色
+    'Unique': '#E66F51'       # 红橙色
 }
 
 
@@ -626,26 +646,33 @@ def find_matching_loops(
 
 def calculate_sample_stats(pairing_df: pd.DataFrame, sample_name: str) -> dict:
     """
-    计算样本统计信息。
-    Source: a_6 L167
+    计算样本统计信息（双向独立分析 - 二分类）。
+
+    Parameters
+    ----------
+    pairing_df : pd.DataFrame
+        包含 is_stable 字段的 DataFrame (不需要 quality_group)
+    sample_name : str
+        样本名称
+
+    Returns
+    -------
+    dict
+        {sample, total, Stable, Unique, Stable_pct, Unique_pct}
     """
     sample_data = pairing_df[pairing_df['loop_source'] == sample_name]
     total = len(sample_data)
-    
+
     stats = {
         'sample': sample_name,
         'total': total,
-        'Stable': len(sample_data[sample_data['quality_group'] == 'Stable']),
-        'Low_FE': len(sample_data[sample_data['quality_group'] == 'Low_FE']),
-        'Medium_FE': len(sample_data[sample_data['quality_group'] == 'Medium_FE']),
-        'High_FE': len(sample_data[sample_data['quality_group'] == 'High_FE'])
+        'Stable': int(sample_data['is_stable'].sum()) if total > 0 else 0,
+        'Unique': int((~sample_data['is_stable']).sum()) if total > 0 else 0,
     }
-    
+
     stats['Stable_pct'] = stats['Stable'] / total * 100 if total > 0 else 0
-    stats['Low_FE_pct'] = stats['Low_FE'] / total * 100 if total > 0 else 0
-    stats['Medium_FE_pct'] = stats['Medium_FE'] / total * 100 if total > 0 else 0
-    stats['High_FE_pct'] = stats['High_FE'] / total * 100 if total > 0 else 0
-    
+    stats['Unique_pct'] = stats['Unique'] / total * 100 if total > 0 else 0
+
     return stats
 
 
@@ -658,29 +685,25 @@ def save_plot_data_loops(stats_list: list, comparison_dir: Path) -> Path:
 
 
 def load_plot_data_loops(output_path: Path) -> dict:
-    """加载Loops绘图数据"""
+    """加载Loops绘图数据（双向独立分析 - 二分类）"""
     plot_data_file = output_path / "loops_plot_data.tsv"
-    
+
     if not plot_data_file.exists():
         raise FileNotFoundError(f"绘图数据文件不存在: {plot_data_file}")
-    
+
     plot_data = pd.read_csv(plot_data_file, sep='\t')
-    
+
     data_dict = {}
     for _, row in plot_data.iterrows():
         sample = row['sample']
         data_dict[sample] = {
             'total': int(row['total']),
             'Stable': int(row['Stable']),
-            'Low_FE': int(row['Low_FE']),
-            'Medium_FE': int(row['Medium_FE']),
-            'High_FE': int(row['High_FE']),
-            'Stable_pct': row['Stable_pct'],
-            'Low_FE_pct': row['Low_FE_pct'],
-            'Medium_FE_pct': row['Medium_FE_pct'],
-            'High_FE_pct': row['High_FE_pct']
+            'Unique': int(row['Unique']),
+            'Stable_pct': float(row['Stable_pct']),
+            'Unique_pct': float(row['Unique_pct']),
         }
-    
+
     return data_dict
 
 
@@ -699,8 +722,8 @@ def plot_loops_stacked_bar(data_dict: dict, comparison: str, output_dir: Path) -
     x_positions = np.arange(n_samples)
     width = 0.8
     
-    categories = ['Stable', 'Low_FE', 'Medium_FE', 'High_FE']
-    category_labels = ['stable (shared)', 'unique (low FE)', 'unique (medium FE)', 'unique (high FE)']
+    categories = ['Stable', 'Unique']
+    category_labels = ['stable (matched)', 'unique (unmatched)']
     
     bottom = np.zeros(n_samples)
     
@@ -750,10 +773,18 @@ def analyze_single_comparison_loops(
     treatment_loops_path: str = None
 ) -> None:
     """
-    分析单个比较组的Loops差异。
-    Source: a_6 L214
-    
-    主流程函数，整合loops配对和质量分类。
+    分析单个比较组的Loops差异（双向独立分析）。
+
+    双向独立 = 调两次 find_matching_loops:
+      - 第一次: var 建树, 遍历 nor -> nor 视角产物
+      - 第二次: nor 建树, 遍历 var -> var 视角产物
+
+    产物文件 (8个独立, 2套视角各自描述):
+      - nor_pairing.tsv / var_pairing.tsv  (含 partner_key + bin)
+      - 1_1_nor_stable_loops.tsv / 1_1_nor_unique_loops.tsv
+      - 1_1_var_stable_loops.tsv / 1_1_var_unique_loops.tsv
+      - loops_plot_data.tsv (2 行, nor + var)
+      - loops_<comparison>_stacked_bar.png/svg (二分类堆叠柱状图)
     """
     def setup_logger(output_path, comparison):
         log_dir = output_path / 'logs'
@@ -773,122 +804,144 @@ def analyze_single_comparison_loops(
         logger.addHandler(fh)
         logger.addHandler(ch)
         return logger
-    
+
     def parse_comparison_func(comparison_str):
         if '--' in comparison_str:
             parts = comparison_str.split('--')
             return parts[0].strip(), parts[1].strip()
         return comparison_str, comparison_str
-    
+
     treatment, control = parse_comparison_func(comparison)
-    
+
     comparison_clean = comparison.replace('--', '_')
     comparison_dir = Path(output_root) / "loops"
     comparison_dir.mkdir(parents=True, exist_ok=True)
-    
+
     logger = setup_logger(comparison_dir, comparison)
-    
+
     logger.info("=" * 70)
-    logger.info(f"Loops差异分析: {comparison}")
+    logger.info(f"Loops差异分析 (双向独立): {comparison}")
     logger.info(f"处理组: {treatment}")
     logger.info(f"对照组: {control}")
     logger.info(f"运行模式: {run_mode}")
     logger.info("=" * 70)
-    
+
     try:
         if run_mode in ['all', 'compute']:
             if control_loops_path is None or treatment_loops_path is None:
                 logger.warning("请提供 control_loops_path 和 treatment_loops_path 参数")
                 return
-            
+
             logger.info("\n1. 加载loops数据")
             loops_control = load_loops_data(control_loops_path)
             loops_treatment = load_loops_data(treatment_loops_path)
-            
-            logger.info(f"\n2. 执行 {treatment} vs {control} 匹配分析...")
-            match_result = find_matching_loops(loops_control, loops_treatment, control, treatment, distance_threshold=5)
-            
-            logger.info(f"    并集总数: {match_result['union_loops']}")
-            logger.info(f"    共有loops: {match_result['common_loops']} ({match_result['common_loops']/match_result['union_loops']*100:.1f}%)")
-            logger.info(f"    {treatment}独有: {match_result['unique_to_sample2']} ({match_result['unique_to_sample2']/match_result['union_loops']*100:.1f}%)")
-            logger.info(f"    {control}独有: {match_result['unique_to_sample1']} ({match_result['unique_to_sample1']/match_result['union_loops']*100:.1f}%)")
-            
-            loops1_with_key = match_result['loops1_df']
-            loops2_with_key = match_result['loops2_df']
-            
-            logger.info(f"\n3. 保存独有loops")
-            unique_treatment = loops2_with_key[~loops2_with_key['is_stable']].copy()
-            unique_control = loops1_with_key[~loops1_with_key['is_stable']].copy()
-            
-            unique_treatment_file = comparison_dir / f"1_1_{treatment}_unique_loops.tsv"
-            unique_control_file = comparison_dir / f"1_1_{control}_unique_loops_vs_{treatment}.tsv"
-            
-            unique_treatment.to_csv(unique_treatment_file, sep='\t', index=False)
-            unique_control.to_csv(unique_control_file, sep='\t', index=False)
-            
-            logger.info(f"    {treatment}独有loops保存至: {unique_treatment_file}")
-            logger.info(f"    {control}独有loops保存至: {unique_control_file}")
-            
-            logger.info(f"\n4. 生成分类文件")
-            loops1_with_key['fe_product'] = loops1_with_key['donut_fe'] * loops1_with_key['ll_fe']
-            loops2_with_key['fe_product'] = loops2_with_key['donut_fe'] * loops2_with_key['ll_fe']
-            
-            unique_loops1 = loops1_with_key[~loops1_with_key['is_stable']].copy()
-            unique_loops2 = loops2_with_key[~loops2_with_key['is_stable']].copy()
-            
-            unique1_fe = unique_loops1['fe_product']
-            unique2_fe = unique_loops2['fe_product']
-            
-            if len(unique1_fe) > 0:
-                fe_q1_1, fe_q2_1 = unique1_fe.quantile(0.33), unique1_fe.quantile(0.67)
-            else:
-                fe_q1_1 = fe_q2_1 = 0
-            
-            if len(unique2_fe) > 0:
-                fe_q1_2, fe_q2_2 = unique2_fe.quantile(0.33), unique2_fe.quantile(0.67)
-            else:
-                fe_q1_2 = fe_q2_2 = 0
-            
-            def classify_unique_loop_fe(fe_product):
-                if fe_product <= min(fe_q1_1, fe_q1_2):
-                    return "Low_FE"
-                elif fe_product <= min(fe_q2_1, fe_q2_2):
-                    return "Medium_FE"
-                else:
-                    return "High_FE"
-            
-            loops1_with_key['quality_group'] = loops1_with_key.apply(
-                lambda row: 'Stable' if row['is_stable'] else classify_unique_loop_fe(row['fe_product']),
-                axis=1
+            logger.info(f"    {control} loops: {len(loops_control)}")
+            logger.info(f"    {treatment} loops: {len(loops_treatment)}")
+
+            logger.info(f"\n2. 双向独立配对 - {control} 视角 (用 {treatment} 建树, 遍历 {control})")
+            match_nor = find_matching_loops(
+                loops_control, loops_treatment, control, treatment, distance_threshold=5
             )
-            loops2_with_key['quality_group'] = loops2_with_key.apply(
-                lambda row: 'Stable' if row['is_stable'] else classify_unique_loop_fe(row['fe_product']),
-                axis=1
+            nor_view = match_nor['loops1_df'].copy()  # nor 视角全集
+            logger.info(f"    {control} Stable: {nor_view['is_stable'].sum()} / {len(nor_view)}")
+
+            logger.info(f"\n3. 双向独立配对 - {treatment} 视角 (用 {control} 建树, 遍历 {treatment})")
+            match_var = find_matching_loops(
+                loops_treatment, loops_control, treatment, control, distance_threshold=5
             )
-            
-            logger.info(f"\n5. 保存绘图数据")
+            var_view = match_var['loops1_df'].copy()  # var 视角全集
+            logger.info(f"    {treatment} Stable: {var_view['is_stable'].sum()} / {len(var_view)}")
+
+            logger.info(f"\n4. 落盘 {control} 视角产物")
+            pairing_cols = ['loop_key', 'bin1', 'bin2',
+                            'partner_key', 'partner_bin1', 'partner_bin2',
+                            'distance_bins', 'is_stable']
+
+            # 构造 partner 三列(从 partner loops 查表)
+            def _lookup_partner(view_df, partner_df):
+                """根据 matched_idx2 查 partner_df 的 loop_key/bin1/bin2"""
+                # partner_df 是 load_loops_data 读出的, 缺少 bin1/bin2/loop_key 列, 现算
+                if 'loop_key' not in partner_df.columns:
+                    partner_df = partner_df.copy()
+                    partner_df['bin1'] = (partner_df['start1'] // 10000).astype(int)
+                    partner_df['bin2'] = (partner_df['start2'] // 10000).astype(int)
+                    swap_mask = partner_df['bin1'] > partner_df['bin2']
+                    partner_df.loc[swap_mask, ['bin1', 'bin2']] = (
+                        partner_df.loc[swap_mask, ['bin2', 'bin1']].values)
+                    partner_df['loop_key'] = (
+                        partner_df['chrom1'] + '_' +
+                        partner_df['bin1'].astype(str) + '_' +
+                        partner_df['bin2'].astype(str))
+                idx_series = view_df['matched_idx2']
+                out = pd.DataFrame({
+                    'partner_key': idx_series.map(
+                        lambda i: partner_df.loc[i, 'loop_key'] if pd.notna(i) else None),
+                    'partner_bin1': idx_series.map(
+                        lambda i: partner_df.loc[i, 'bin1'] if pd.notna(i) else None),
+                    'partner_bin2': idx_series.map(
+                        lambda i: partner_df.loc[i, 'bin2'] if pd.notna(i) else None),
+                }, index=view_df.index)
+                return out
+
+            nor_partner = _lookup_partner(nor_view, loops_treatment)
+            nor_pairing_out = pd.concat([
+                nor_view[['loop_key', 'bin1', 'bin2', 'min_distance', 'is_stable']],
+                nor_partner,
+            ], axis=1).rename(columns={'min_distance': 'distance_bins'})[pairing_cols]
+
+            var_partner = _lookup_partner(var_view, loops_control)
+            var_pairing_out = pd.concat([
+                var_view[['loop_key', 'bin1', 'bin2', 'min_distance', 'is_stable']],
+                var_partner,
+            ], axis=1).rename(columns={'min_distance': 'distance_bins'})[pairing_cols]
+
+            nor_pairing_out.to_csv(
+                comparison_dir / f'{control}_pairing.tsv', sep='\t', index=False)
+            nor_view[nor_view['is_stable']].to_csv(
+                comparison_dir / f'1_1_{control}_stable_loops.tsv', sep='\t', index=False)
+            (~nor_view['is_stable']).pipe(lambda mask: nor_view[mask]).to_csv(
+                comparison_dir / f'1_1_{control}_unique_loops.tsv', sep='\t', index=False)
+
+            logger.info(f"    {control}_pairing.tsv: {len(nor_view)} 行 (8 列精简格式)")
+            logger.info(f"    1_1_{control}_stable_loops.tsv: {nor_view['is_stable'].sum()} 行")
+            logger.info(f"    1_1_{control}_unique_loops.tsv: {(~nor_view['is_stable']).sum()} 行")
+
+            logger.info(f"\n5. 落盘 {treatment} 视角产物")
+            var_pairing_out.to_csv(
+                comparison_dir / f'{treatment}_pairing.tsv', sep='\t', index=False)
+            var_view[var_view['is_stable']].to_csv(
+                comparison_dir / f'1_1_{treatment}_stable_loops.tsv', sep='\t', index=False)
+            (~var_view['is_stable']).pipe(lambda mask: var_view[mask]).to_csv(
+                comparison_dir / f'1_1_{treatment}_unique_loops.tsv', sep='\t', index=False)
+
+            logger.info(f"    {treatment}_pairing.tsv: {len(var_view)} 行")
+            logger.info(f"    1_1_{treatment}_stable_loops.tsv: {var_view['is_stable'].sum()} 行")
+            logger.info(f"    1_1_{treatment}_unique_loops.tsv: {(~var_view['is_stable']).sum()} 行")
+
+            logger.info(f"\n6. 保存绘图数据 (两套结果不整合)")
             stats_list = [
-                calculate_sample_stats(loops1_with_key.assign(loop_source=control), control),
-                calculate_sample_stats(loops2_with_key.assign(loop_source=treatment), treatment)
+                calculate_sample_stats(nor_view.assign(loop_source=control), control),
+                calculate_sample_stats(var_view.assign(loop_source=treatment), treatment),
             ]
             save_plot_data_loops(stats_list, comparison_dir)
-        
+            logger.info(f"    loops_plot_data.tsv: 2 行 ({control} + {treatment})")
+
         if run_mode in ['all', 'plot']:
-            logger.info(f"\n6. 生成统计图")
+            logger.info(f"\n7. 生成统计图")
             plot_data_file = comparison_dir / "loops_plot_data.tsv"
-            
+
             if not plot_data_file.exists():
                 logger.error(f"绘图数据文件不存在: {plot_data_file}")
                 return
-            
+
             data_dict = load_plot_data_loops(comparison_dir)
             plot_loops_stacked_bar(data_dict, comparison_clean, comparison_dir)
-        
+
         logger.info("\n" + "=" * 70)
         logger.info(f"分析完成！")
         logger.info(f"输出目录: {comparison_dir}")
         logger.info("=" * 70)
-        
+
     except Exception as e:
         logger.error(f"分析失败: {str(e)}")
         raise

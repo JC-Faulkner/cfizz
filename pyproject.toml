@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cfizz"
-version = "0.1.0"
+version = "0.2.0"
 description = "Chromosome Flow Integration with Zone-Terminal Visualization"
 readme = "README.md"
 license = "MIT AND LicenseRef-MITNC-1.0"
@@ -35,20 +35,25 @@ dependencies = [
     "pandas>=1.5",
     "matplotlib>=3.5",
     "seaborn>=0.11",
-    "cooler>=0.3",
-    "cooltools>=0.5",
+    "cooler>=0.10.4,<0.13",
+    "cooltools==0.8.0", # local compartment build; see docs/compartment_0.8.0.md
     "cytoolz>=0.12",
 ]
 
 [project.optional-dependencies]
+fasta = ["pysam>=0.22"]
+loops = ["hicpeaks>=0.3.9", "statsmodels>=0.13"]
 all = [
+    "pysam>=0.22",
+    "hicpeaks>=0.3.9",
+    "statsmodels>=0.13",
     "pyBigWig>=0.3",
     "pyensembl>=2.3",
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/<username>/cfizz"
-"Issues" = "https://github.com/<username>/cfizz/issues"
+"Homepage" = "https://github.com/JC-Faulkner/cfizz"
+"Issues" = "https://github.com/JC-Faulkner/cfizz/issues"
 
 [tool.setuptools]
 include-package-data = true

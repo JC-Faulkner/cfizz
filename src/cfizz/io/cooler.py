@@ -10,6 +10,50 @@ from pathlib import Path
 from typing import Optional, List, Tuple, Union, Any
 
 
+def source_identity(path):
+    """Avoid hashing multi-gigabyte input maps on every lookup."""
+    path = Path(path).resolve()
+    stat = path.stat()
+    return dict(path=str(path), size=stat.st_size, mtime_ns=stat.st_mtime_ns,
+                ctime_ns=stat.st_ctime_ns)
+
+
+def open_cooler(path, resolution=None):
+    """Open a root cooler, multiresolution file, or explicit Cooler URI.
+
+    An explicit resolution must match the selected group's actual bin size.
+    Without one, an mcool file selects its finest available fixed resolution.
+    """
+    if resolution is not None and (
+        isinstance(resolution, bool)
+        or not isinstance(resolution, (int, np.integer))
+        or resolution <= 0
+    ):
+        raise ValueError("resolution must be a positive integer in base pairs")
+    path = str(path)
+    if "::" in path:
+        clr = cooler.Cooler(path)
+    else:
+        groups = cooler.fileops.list_coolers(path)
+        requested = f"/resolutions/{resolution}"
+        if resolution is not None and requested in groups:
+            clr = cooler.Cooler(f"{path}::{requested}")
+        elif "/" in groups:
+            clr = cooler.Cooler(path)
+        elif resolution is None:
+            candidates = [cooler.Cooler(f"{path}::{group}") for group in groups
+                          if group.startswith("/resolutions/")]
+            candidates = [candidate for candidate in candidates if candidate.binsize is not None]
+            if not candidates:
+                raise ValueError(f"No fixed-resolution cooler found in {path}; available groups: {groups}")
+            clr = min(candidates, key=lambda candidate: candidate.binsize)
+        else:
+            raise ValueError(f"Resolution {resolution} is not present in {path}; available groups: {groups}")
+    if resolution is not None and clr.binsize != resolution:
+        raise ValueError(f"Requested resolution {resolution} differs from cooler binsize {clr.binsize}")
+    return clr
+
+
 class CoolerReader:
     """
     Reader for cooler format files.
@@ -34,35 +78,28 @@ class CoolerReader:
         cool_path : str
             Path to .cool or .mcool file
         resolution : int, optional
-            Resolution to use for .mcool files. If None, uses the first resolution.
+            Resolution to use for .mcool files. If None, uses the finest resolution.
+            An explicit URI selects its own group; a supplied resolution must match.
         """
-        self.path = Path(cool_path)
+        self.path = Path(str(cool_path).split("::", 1)[0])
         
         if not self.path.exists():
             raise FileNotFoundError(f"File not found: {cool_path}")
         
-        # Open the cooler file
-        if resolution:
-            self.uri = f'{str(self.path)}::resolutions/{resolution}'
-            self.clr = cooler.Cooler(self.uri)
-        else:
-            self.clr = cooler.Cooler(str(self.path))
-            self.uri = self.clr.uri
-        
-        self._resolution = resolution
+        self.clr = open_cooler(cool_path, resolution)
+        self.uri = self.clr.uri
+        self._resolution = self.clr.binsize
         
     @property
     def is_mcool(self) -> bool:
         """Check if this is a multi-resolution .mcool file."""
-        return '.mcool' in str(self.path)
+        return any(group.startswith('/resolutions/')
+                   for group in cooler.fileops.list_coolers(str(self.path)))
     
     @property
     def resolutions(self) -> List[int]:
         """Get list of available resolutions."""
-        if self.is_mcool:
-            return list(self.clr.store['resolutions'][:])
-        else:
-            return [self.clr.binsize]
+        return list_resolutions(self.path)
     
     @property
     def chromosomes(self) -> List[str]:
@@ -306,8 +343,10 @@ def list_resolutions(mcool_path: str) -> List[int]:
     resolutions : list
         List of available resolutions
     """
-    clr = cooler.Cooler(mcool_path)
-    return list(clr.store['resolutions'][:])
+    path = str(mcool_path).split("::", 1)[0]
+    groups = cooler.fileops.list_coolers(path)
+    resolutions = {cooler.Cooler(f"{path}::{group}").binsize for group in groups}
+    return sorted(resolution for resolution in resolutions if resolution is not None)
 
 
 # Convenience function for quick access

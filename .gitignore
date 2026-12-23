@@ -86,6 +86,9 @@ examples_output/
 *.pdf
 !docs/**/*.png
 !docs/**/*.pdf
+!assets/figures/*.png
+!assets/branding/*.png
+!assets/figures/*.pdf
 
 # Legacy / dev intermediate artifacts (do NOT release)
 _full_pipeline_results/            # 旧 hPSC dev scripts 产物
@@ -98,3 +101,8 @@ __pycache__/                        # Python bytecode(预防)
 scratch/
 _tmp_*
 *.tmp.py
+
+# External / oversized demo data (not distributed)
+/demo/data/4DNF*.mcool
+/demo/output/_validation/
+/demo/output/**/cache/

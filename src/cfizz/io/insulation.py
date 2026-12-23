@@ -16,6 +16,7 @@ from typing import Optional, Tuple, List, Dict, Any
 import warnings
 import os
 from pathlib import Path
+from .cooler import open_cooler
 
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
@@ -77,7 +78,7 @@ def compute_insulation_from_cooler(
     from cooltools.api.insulation import insulation
     
     # Load cooler
-    clr = cooler.Cooler(f"{cooler_path}::/resolutions/{resolution}")
+    clr = open_cooler(cooler_path, resolution)
     
     # Compute insulation scores
     insulation_table = insulation(
@@ -481,7 +482,7 @@ def get_available_chroms(cooler_path: str, resolution: int) -> list:
     list
         List of chromosome names
     """
-    clr = cooler.Cooler(f"{cooler_path}::/resolutions/{resolution}")
+    clr = open_cooler(cooler_path, resolution)
     return list(clr.chromnames)
 
 

@@ -22,172 +22,11 @@ from .layout import (
     calculate_heatmap_layout,
     save_figure_multi_format
 )
-from ..io.cooler import read_cooler
+from ..io.cooler import read_cooler, open_cooler
 
 
-# =============================================================================
-# Monkey-patch: fix cooltools 0.7.1 `region*_coords[0]` KeyError(0) bug
-# =============================================================================
-#
-# bug 详情:
-#   cooltools 0.7.1 的 `cooltools/api/snipping.py` 里 3 个 class 的 select() 方法
-#   都有同样的 `region*_coords[0]` bug:
-#     line 368-371: CoolerSnipper.select    (balance 模式 snipper — 5_3 走这条)
-#     line 574-577: ObsExpSnipper.select   (obs/exp 模式 snipper — 6_3 走这条)
-#     line 762-765: ExpectedSnipper.select (expected 模式 snipper — 备用)
-#
-# view_df 在 snipper.__init__ 做过 set_index('name'),
-# 然后 view_df.loc['chr17'] 返回 Series, index = ['chrom', 'start', 'end']。
-# 现代 pandas 里 Series[0] 是 标签查找不是位置查找, 所以 region*_coords[0] KeyError(0)。
-#
-# 修复: 把 region*_coords[0] 替换为 region*_coords.iloc[0] (positional 0 = 'chr17' 字符串)
-# 这是 cooltools 内部传单 chrom string 给 cooler.Cooler.offset() 的形式。
-#
-# patch 在 viz/pileup 首次 import 时全局生效, 覆盖 3 个 class 的 select。
-# 它们的 body 略不同 (ExpectedSnipper 没 sparse/_isnan 段), 所以分别 patch,
-# 但 region*_coords[0] / region*_coords[0] 三处都通过 _cfizz_assign_offsets 共享修复。
-try:
-    from cooltools.api.snipping import (
-        CoolerSnipper,
-        ObsExpSnipper,
-        ExpectedSnipper,
-    )
-    from cooltools.lib.numutils import LazyToeplitz
-
-    def _cfizz_start_of(r):
-        """替代 region*_coords[0]: 取 positional 0 = chrom 名 (e.g. 'chr17')。
-        view_df.set_index('name') 后 loc[region] 返回 Series (index=['chrom','start','end']),
-        iloc[0] = 'chrom' 列值 = chrom 名。"""
-        if hasattr(r, 'iloc'):
-            return r.iloc[0]
-        return r[0]
-
-    def _cfizz_assign_offsets(self, region1, region2, region1_coords, region2_coords):
-        """替代原生代码 3 处都会用的两行:
-            self.offsets[region1] = self.clr.offset(region1_coords) - self.clr.offset(region1_coords[0])
-            self.offsets[region2] = self.clr.offset(region2_coords) - self.clr.offset(region2_coords[0])
-        """
-        self.offsets[region1] = self.clr.offset(region1_coords) - self.clr.offset(
-            _cfizz_start_of(region1_coords)
-        )
-        self.offsets[region2] = self.clr.offset(region2_coords) - self.clr.offset(
-            _cfizz_start_of(region2_coords)
-        )
-
-    def _cfizz_compute_isnan_masks(self, region1_coords, region2_coords):
-        """替代 _isnan1 / _isnan2 段 (CoolerSnipper + ObsExpSnipper 都有)。"""
-        if self.clr_weight_name:
-            self._isnan1 = np.isnan(
-                self.clr.bins()[self.clr_weight_name].fetch(region1_coords).values
-            )
-            self._isnan2 = np.isnan(
-                self.clr.bins()[self.clr_weight_name].fetch(region2_coords).values
-            )
-        else:
-            self._isnan1 = np.zeros_like(
-                self.clr.bins()["start"].fetch(region1_coords).values
-            ).astype(bool)
-            self._isnan2 = np.zeros_like(
-                self.clr.bins()["start"].fetch(region2_coords).values
-            ).astype(bool)
-
-    # === Patch 1: CoolerSnipper.select (snipping.py line 365-396) ===
-    def _cfizz_patched_CoolerSnipper_select(self, region1, region2):
-        region1_coords = self.view_df.loc[region1]
-        region2_coords = self.view_df.loc[region2]
-        _cfizz_assign_offsets(self, region1, region2, region1_coords, region2_coords)
-        matrix = self.clr.matrix(**self.cooler_opts).fetch(region1_coords, region2_coords)
-        _cfizz_compute_isnan_masks(self, region1_coords, region2_coords)
-        if self.cooler_opts["sparse"]:
-            matrix = matrix.tocsr()
-        if self.min_diag is not None:
-            lo, hi = self.clr.extent(region1_coords)
-            diags = np.arange(hi - lo, dtype=np.int32)
-            self.diag_indicators[region1] = LazyToeplitz(-diags, diags)
-        return matrix
-    CoolerSnipper.select = _cfizz_patched_CoolerSnipper_select
-
-    # === Patch 2: ObsExpSnipper.select (snipping.py line 551-607) — 6_3 失败那条 ===
-    # 严格按原版 body 顺序:matrix fetch -> sparse -> isnan -> _expected(LazyToeplitz)
-    # -> min_diag(可选),最后返回 matrix。原版 select 还会把 expected 提前缓存成
-    # LazyToeplitz 让后续 snip() 用 self._expected[lo1:hi1, lo2:hi2] 切片,不能漏。
-    def _cfizz_patched_ObsExpSnipper_select(self, region1, region2):
-        if not region1 == region2:
-            raise ValueError("ObsExpSnipper is implemented for cis contacts only.")
-        region1_coords = self.view_df.loc[region1]
-        region2_coords = self.view_df.loc[region2]
-        _cfizz_assign_offsets(self, region1, region2, region1_coords, region2_coords)
-        matrix = self.clr.matrix(**self.cooler_opts).fetch(region1_coords, region2_coords)
-        if self.cooler_opts["sparse"]:
-            matrix = matrix.tocsr()
-        if self.clr_weight_name:
-            self._isnan1 = np.isnan(
-                self.clr.bins()[self.clr_weight_name].fetch(region1_coords).values
-            )
-            self._isnan2 = np.isnan(
-                self.clr.bins()[self.clr_weight_name].fetch(region2_coords).values
-            )
-        else:
-            self._isnan1 = np.zeros_like(
-                self.clr.bins()["start"].fetch(region1_coords).values
-            ).astype(bool)
-            self._isnan2 = np.zeros_like(
-                self.clr.bins()["start"].fetch(region2_coords).values
-            ).astype(bool)
-        # 原版 select 这里 cache expected:snip() 后面要按 region 切片用 self._expected
-        self._expected = LazyToeplitz(
-            self.expected.groupby(["region1", "region2"])
-            .get_group((region1, region2))[self.expected_value_col]
-            .values
-        )
-        if self.min_diag is not None:
-            lo, hi = self.clr.extent(region1_coords)
-            diags = np.arange(hi - lo, dtype=np.int32)
-            self.diag_indicators[region1] = LazyToeplitz(-diags, diags)
-        return matrix
-    ObsExpSnipper.select = _cfizz_patched_ObsExpSnipper_select
-
-    # === Patch 3: ExpectedSnipper.select (snipping.py line 757-778) — 备用 ===
-    def _cfizz_patched_ExpectedSnipper_select(self, region1, region2):
-        if not region1 == region2:
-            raise ValueError("ExpectedSnipper is implemented for cis contacts only.")
-        region1_coords = self.view_df.loc[region1]
-        region2_coords = self.view_df.loc[region2]
-        _cfizz_assign_offsets(self, region1, region2, region1_coords, region2_coords)
-        self.m = np.diff(self.clr.extent(region1_coords))
-        self.n = np.diff(self.clr.extent(region2_coords))
-        self._expected = LazyToeplitz(
-            self.expected.groupby(["region1", "region2"])
-            .get_group((region1, region2))[self.expected_value_col]
-            .values
-        )
-        if self.min_diag is not None:
-            lo, hi = self.clr.extent(region1_coords)
-            diags = np.arange(hi - lo, dtype=np.int32)
-            self.diag_indicators[region1] = LazyToeplitz(-diags, diags)
-        return self._expected
-    ExpectedSnipper.select = _cfizz_patched_ExpectedSnipper_select
-
-    # 注意: _cfizz_assign_offsets / _cfizz_compute_isnan_masks / _cfizz_start_of
-    # 不能 del, 因为 3 个 patched select 是定义在模块级的函数 — 它们以模块全局名
-    # 引用 helper (不是闭包),del 会让 _cfizz_patched_*_select 调用时找不到 helper。
-    # 只 del patched select 函数本身(它们已经赋给 class.select,本地名字不必保留):
-    del (
-        _cfizz_patched_CoolerSnipper_select,
-        _cfizz_patched_ObsExpSnipper_select,
-        _cfizz_patched_ExpectedSnipper_select,
-    )
-except Exception as _e:
-    import warnings
-    warnings.warn(
-        f"cfizz patch: cooltools 0.7.1 Snipper.select not patched because of: {_e}",
-        RuntimeWarning,
-    )
-    del _e
-# =============================================================================
-# =============================================================================
-
-# =============================================================================
+# cooltools 0.8.0 already handles named region coordinates. Keep its native
+# snippers so importing cfizz does not replace dependency implementations.
 
 def setup_axes(ax):
     """
@@ -300,64 +139,24 @@ def extract_snippets_from_npy(
     ... )
     >>> print(stack.shape)  # (60, 60, n_boundaries)
     """
-    # 加载矩阵
-    oe_matrix = np.load(npy_path)
-    window = flank // resolution
-    expected_size = 2 * window
-    
-    print(f"从 npy 提取子矩阵...")
-    print(f"  npy_path: {npy_path}")
-    print(f"  flank: {flank} bp ({flank//1000}kb)")
-    print(f"  resolution: {resolution} bp ({resolution//1000}kb)")
-    print(f"  window: {window} bins")
-    print(f"  矩阵形状: {oe_matrix.shape}")
-    print(f"  期望子矩阵大小: ({expected_size}, {expected_size})")
-    print(f"  总边界数: {len(boundaries)}")
-    
-    submatrices = []
-    valid_count = 0
-    invalid_count = 0
-    
-    for _, row in boundaries.iterrows():
-        # 计算边界中心位置
-        boundary_center = (row['start'] + row['end']) // 2
-        
-        # 计算在矩阵中的 bin 索引
-        center_bin = (boundary_center - start_pos) // resolution
-        
-        # 计算子矩阵的起止 bin
-        start_bin = center_bin - window
-        end_bin = center_bin + window
-        
-        # 检查边界
-        if start_bin < 0 or end_bin > oe_matrix.shape[0]:
-            invalid_count += 1
-            continue
-        
-        # 提取子矩阵
-        try:
-            submatrix = oe_matrix[start_bin:end_bin, start_bin:end_bin]
-            
-            # 检查大小是否正确
-            if submatrix.shape != (expected_size, expected_size):
-                invalid_count += 1
-                continue
-            
-            submatrices.append(submatrix)
-            valid_count += 1
-            
-        except Exception as e:
-            invalid_count += 1
-            continue
-    
-    print(f"  有效子矩阵: {valid_count}")
-    print(f"  无效子矩阵: {invalid_count}")
-    
-    if not submatrices:
+    snippets = list(_npy_snippets(npy_path, boundaries, flank, resolution, start_pos))
+    if not snippets:
         raise ValueError("没有提取到有效的子矩阵")
-    
-    stack = np.stack(submatrices, axis=2)
-    return stack
+    return np.stack(snippets, axis=2)
+
+
+def _npy_snippets(npy_path, boundaries, flank, resolution, start_pos):
+    matrix = np.load(npy_path, mmap_mode="r", allow_pickle=False)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError("Expected a square O/E matrix")
+    width = flank // resolution
+    if width < 1:
+        raise ValueError("flank must cover at least one bin")
+    for left, right in boundaries[["start", "end"]].itertuples(index=False, name=None):
+        center = ((left + right) // 2 - start_pos) // resolution
+        if center >= width and center + width <= len(matrix):
+            region = slice(center - width, center + width)
+            yield matrix[region, region]
 
 
 def analyze_oe_boundary_pileup(
@@ -443,23 +242,12 @@ def analyze_oe_boundary_pileup(
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
     
-    # 从 npy 提取子矩阵
-    stack = extract_snippets_from_npy(
-        npy_path=npy_path,
-        boundaries=boundaries,
-        flank=flank,
-        resolution=resolution,
-        start_pos=start_pos
-    )
-    
-    # 计算累计矩阵
-    pileup_matrix = calculate_pileup_matrix(
-        stack, 
-        method=method, 
-        mask_diagonal=mask_diagonal, 
-        mask_width=mask_width
-    )
-    
+    from cfizz.analyze._pileup import reduce_batches
+    windows = _npy_snippets(npy_path, boundaries, flank, resolution, start_pos)
+    pileup_matrix = reduce_batches((w[None, ...] for w in windows), method)
+    if mask_diagonal:
+        _mask_diagonal(pileup_matrix, mask_width)
+
     # 计算 vmin/vmax
     if vmin is None or vmax is None:
         vmin, vmax = get_matrix_range(pileup_matrix, vmin, vmax)
@@ -526,6 +314,8 @@ def cooltools_tad_pileup(
     view_df: Optional[pd.DataFrame] = None,
     method: str = 'mean',
     nproc: int = 1,
+    clr_weight_name: Optional[str] = 'weight',
+    batch_size: Optional[int] = None,
 ) -> np.ndarray:
     """统一接口的 TAD boundary pileup，内部调 cooltools.pileup（已 published）。
 
@@ -547,6 +337,8 @@ def cooltools_tad_pileup(
         累计方法: 'mean' / 'median' / 'sum'
     nproc : int
         cooltools.pileup 内部并行进程数
+    batch_size : int, optional
+        每批的边界数。默认按窗口大小自动选择，精确 median 使用完整堆栈。
 
     Returns
     -------
@@ -554,39 +346,17 @@ def cooltools_tad_pileup(
         累计 2D 矩阵，shape (D, D)，D = 2*flank//binsize
         对角线 ± 2 bin = NaN（cooltools 内部 min_diag='auto' 行为）
     """
-    import cooltools
+    from cfizz.analyze._pileup import aggregate_pileup
     from cfizz.analyze.compartment import get_view_df
 
-    if view_df is None:
-        view_df = get_view_df(clr)
-
-    stack = cooltools.pileup(
-        clr=clr,
-        features_df=boundaries,
-        view_df=view_df,
-        expected_df=expected_df,
-        flank=flank,
-        min_diag='auto',
-        nproc=nproc,
+    mtx = aggregate_pileup(
+        clr, boundaries, view_df=get_view_df(clr) if view_df is None else view_df,
+        expected_df=expected_df, flank=flank, method=method, nproc=nproc,
+        clr_weight_name=clr_weight_name, batch_size=batch_size,
     )
-    print(f"stack.shape: {stack.shape}, n_features: {stack.shape[0]}")
-    print(f"stack 第一条 snippet[0]: non-NaN count = {np.sum(~np.isnan(stack[0]))}, max = {np.nanmax(stack[0])}, min = {np.nanmin(stack[0])}")
-    print(f"stack 全部: nan_count = {np.isnan(stack).sum()}, total = {stack.size}")
-    expected_size = 2 * (flank // clr.binsize)
-    if stack.shape[1] != expected_size or stack.shape[2] != expected_size:
-        stack = stack[:, :expected_size, :expected_size]
-
-    if method == 'mean':
-        mtx = np.nanmean(stack, axis=0)
-    elif method == 'median':
-        mtx = np.nanmedian(stack, axis=0)
-    elif method == 'sum':
-        mtx = np.nansum(stack, axis=0)
-    else:
-        raise ValueError(f"Unsupported method: {method}")
-
-    print(f"mtx: min = {np.nanmin(mtx)}, max = {np.nanmax(mtx)}, nonzero = {np.sum(mtx > 0)}, all_zero = {np.all(mtx == 0)}")
-    return mtx
+    # TAD plots historically omit the last row and column of the odd window.
+    width = 2 * (flank // clr.binsize)
+    return mtx[:width, :width]
 
 
 def calculate_pileup_matrix(
@@ -622,15 +392,14 @@ def calculate_pileup_matrix(
     else:
         raise ValueError(f"Unsupported method: {method}")
     
-    # Mask diagonal
     if mask_diagonal:
-        n = mtx.shape[0]
-        for i in range(n):
-            for j in range(max(0, i - mask_width), min(n, i + mask_width + 1)):
-                mtx[i, j] = 0
-                mtx[j, i] = 0
-    
+        _mask_diagonal(mtx, mask_width)
     return mtx
+
+
+def _mask_diagonal(matrix, width):
+    rows, cols = np.ogrid[:matrix.shape[0], :matrix.shape[1]]
+    matrix[np.abs(rows - cols) <= width] = 0
 
 
 def plot_pileup_heatmap(
@@ -760,7 +529,8 @@ def analyze_tad_boundary_pileup(
     n_processes: Optional[int] = None,
     color_scale: str = 'linear',
     label: str = '',
-    top_n: Optional[int] = None
+    top_n: Optional[int] = None,
+    batch_size: Optional[int] = None,
 ) -> None:
     """Analyze TAD boundary pileup for a single sample.
     
@@ -808,8 +578,7 @@ def analyze_tad_boundary_pileup(
         print(f"Using top {top_n} boundaries with lowest insulation score")
     
     # T-6.9: 调统一 cooltools_tad_pileup（风格 1:balance）
-    import cooler as cooler_lib
-    clr_obj = cooler_lib.Cooler(f"{mcool_path}::resolutions/{resolution}")
+    clr_obj = open_cooler(mcool_path, resolution)
     mtx = cooltools_tad_pileup(
         clr=clr_obj,
         boundaries=tad_boundaries,
@@ -817,6 +586,8 @@ def analyze_tad_boundary_pileup(
         expected_df=None,
         method=method,
         nproc=n_processes if n_processes is not None else 1,
+        clr_weight_name='weight' if balance else None,
+        batch_size=batch_size,
     )
     
     # Apply log10 transformation if specified
@@ -871,6 +642,7 @@ def plot_multi_tad_boundary_pileup(
     view_df: Optional[pd.DataFrame] = None,
     # ↓↓↓ T-6.12 新加 ↓↓↓
     expected_dfs: Optional[List[Optional[pd.DataFrame]]] = None,  # 每个 sample 自己的 expected_df
+    batch_size: Optional[int] = None,
 ) -> None:
     """Plot multi-sample TAD boundary pileup comparison.
     
@@ -948,48 +720,20 @@ def plot_multi_tad_boundary_pileup(
             sample_expected = expected_df
         else:
             sample_expected = None
-        if sample_expected is not None:
-            # ====== 风格 2:obs/exp ======
-            import cooler as cooler_lib
-            import cooltools
-
-            # view_df 处理(默认从 mcool 读 chromsizes)
-            if view_df is None:
-                from cfizz.analyze.compartment import get_view_df
-                clr_obj = cooler_lib.Cooler(f"{mcool_paths[i]}::resolutions/{resolution}")
-                view_df_local = get_view_df(clr_obj)
-            else:
-                clr_obj = cooler_lib.Cooler(f"{mcool_paths[i]}::resolutions/{resolution}")
-                view_df_local = view_df
-
-            # cooltools.pileup 算 obs/exp 子矩阵(返回 shape (n, D, D))
-            stack = cooltools.pileup(
-                clr=clr_obj,
-                features_df=boundaries,
-                view_df=view_df_local,
-                expected_df=sample_expected,
-                flank=flank,
-            )
-            # 截断到 DxD(cooltools 返回 61x61,OBO 1)
-            expected_size = 2 * (flank // resolution)
-            if stack.shape[1] != expected_size or stack.shape[2] != expected_size:
-                stack = stack[:, :expected_size, :expected_size]
-            # 关键修复:stack 是 (n, D, D),手动 mean 在 axis=0
-            # 不自己写 mask 循环 — cooltools 内部 min_diag='auto' 已经把对角 ± 2 bin 设 NaN
-            # 自己写 mask 会把对角设 0 → np.log2(0) = -inf → 1e-10 → -33 → clamp 到 vmin=-1 全深红(BUG)
-            mtx = np.nanmean(stack, axis=0)
-        else:
-            # ====== T-6.9: 新路径(风格 1:balance),调统一 cooltools_tad_pileup ======
-            import cooler as cooler_lib
-            clr_obj = cooler_lib.Cooler(f"{mcool_paths[i]}::resolutions/{resolution}")
-            mtx = cooltools_tad_pileup(
-                clr=clr_obj,
-                boundaries=boundaries,
-                flank=flank,
-                expected_df=None,
-                method=method,
-                nproc=n_processes if n_processes is not None else 1,
-            )
+        # Use one path so O/E and balanced plots honor the same aggregation,
+        # weighting, view and process-count arguments.
+        clr_obj = open_cooler(mcool_paths[i], resolution)
+        mtx = cooltools_tad_pileup(
+            clr=clr_obj,
+            boundaries=boundaries,
+            flank=flank,
+            expected_df=sample_expected,
+            view_df=view_df,
+            method=method,
+            nproc=n_processes if n_processes is not None else 1,
+            clr_weight_name='weight' if balance else None,
+            batch_size=batch_size,
+        )
         
         # 颜色缩放
         if color_scale == 'log10_linear':

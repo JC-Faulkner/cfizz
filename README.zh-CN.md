@@ -182,7 +182,7 @@ python examples/5_0_distance_decay_comparison.py
 生产数据上通常使用 200 Mb 最大距离、0.5–5 Mb 拟合窗口；这些参数在脚本顶部修改。
 
 <p align="center">
-  <img src="demo/output/5_0_distance_decay_comparison/7_distance_decay/distance_decay_loglog.svg" width="800" alt="distance decay">
+  <img src="assets/figures/distance_decay_loglog.svg" width="800" alt="distance decay">
 </p>
 
 ### 5_1 常规分析
@@ -275,25 +275,25 @@ python examples/5_2_primary_analysis_visualization.py
 ```
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/2_visualization/heatmap/multi/multi_17_10M-12M_10kb_raw_linear.svg" width="800" alt="multi heatmap">
+  <img src="assets/figures/multi_17_10M-12M_10kb_raw_linear.svg" width="800" alt="multi heatmap">
 </p>
 
 <p align="center"><sub>Heatmap multi（chr17:10–12 Mb，10 kb）</sub></p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/2_visualization/compartment/multi/multi_compartment_100k_chr17_0k-83M.svg" width="800" alt="multi compartment">
+  <img src="assets/figures/multi_compartment_100k_chr17_0k-83M.svg" width="800" alt="multi compartment">
 </p>
 
 <p align="center"><sub>Compartment multi（chr17:0–83 Mb，100 kb）</sub></p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/2_visualization/tad/multi/tad_multi.svg" width="800" alt="multi TAD">
+  <img src="assets/figures/tad_multi.svg" width="800" alt="multi TAD">
 </p>
 
 <p align="center"><sub>TAD multi（chr17:10–12 Mb，蓝色边界）</sub></p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/2_visualization/loop/multi/loops_multi.svg" width="800" alt="multi loops">
+  <img src="assets/figures/loops_multi.svg" width="800" alt="multi loops">
 </p>
 
 <p align="center"><sub>Loop multi（chr17:10–12 Mb，蓝色标注）</sub></p>
@@ -350,15 +350,15 @@ python examples/5_3_primary_analysis_pileup.py
 ```
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/3_pileup/saddle/multi/multi_saddle_plot.svg" width="800" alt="saddle">
+  <img src="assets/figures/multi_saddle_plot.svg" width="800" alt="saddle">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/3_pileup/tad_oe_pileup/multi/tad_oe_pileup_multi.svg" width="800" alt="TAD O/E pileup">
+  <img src="assets/figures/tad_oe_pileup_multi.svg" width="800" alt="TAD O/E pileup">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/3_pileup/apa_oe/multi/apa_oe_multi.svg" width="800" alt="APA O/E">
+  <img src="assets/figures/apa_oe_multi.svg" width="800" alt="APA O/E">
 </p>
 
 ### 6_1 变化特征计算
@@ -412,15 +412,15 @@ python examples/diff/6_1_differential_compute.py
 ```
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/compartment/compartment_hiPSC_var--hiPSC_nor_scatter.svg" width="800" alt="compartment diff">
+  <img src="assets/figures/compartment_hiPSC_var--hiPSC_nor_scatter.svg" width="800" alt="compartment diff">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/tad_boundary/10b/tad_hiPSC_var_hiPSC_nor_10b_stacked_bar.svg" width="800" alt="TAD diff">
+  <img src="assets/figures/tad_hiPSC_var_hiPSC_nor_10b_stacked_bar.svg" width="800" alt="TAD diff">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/loops/loops_hiPSC_var_hiPSC_nor_stacked_bar.svg" width="800" alt="loop diff">
+  <img src="assets/figures/loops_hiPSC_var_hiPSC_nor_stacked_bar.svg" width="800" alt="loop diff">
 </p>
 
 ### 6_2 变化特征可视化
@@ -450,11 +450,11 @@ python examples/diff/6_2_differential_visualization.py
 <p align="center"><sub>B_to_A 示例：chr17:0–7.8 Mb（变化较明显）</sub></p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/tad_boundary/10b/Unique_boundary/tad_chr17_6650000_7200000_Unique_boundary.svg" width="800" alt="TAD diff region">
+  <img src="assets/figures/tad_chr17_6650000_7200000_Unique_boundary.svg" width="800" alt="TAD diff region">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/loops/gain/gain_chr17_65550000_65560000_65980000_65990000.svg" width="800" alt="loop gain">
+  <img src="assets/figures/gain_chr17_65550000_65560000_65980000_65990000.svg" width="800" alt="loop gain">
 </p>
 
 ### 6_3 变化特征累计
@@ -476,11 +476,11 @@ python examples/diff/6_3_differential_pileup.py
 ```
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/loops_apa/gain/loops_apa_gain.svg" width="800" alt="diff loop APA">
+  <img src="assets/figures/loops_apa_gain.svg" width="800" alt="diff loop APA">
 </p>
 
 <p align="center">
-  <img src="demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/tad_pileup/gain/50b/tad_pileup_gain_50b.svg" width="800" alt="diff TAD pileup">
+  <img src="assets/figures/tad_pileup_gain_50b.svg" width="800" alt="diff TAD pileup">
 </p>
 
 ### 7_1 多组学整合
@@ -526,7 +526,7 @@ quick_plot_integrated(
 ```
 
 <p align="center">
-  <img src="demo/output/7_1_multi_omics_integrated/MultiGene_chr17_75400000_76340000_FOXJ1_hiPSC_var--hiPSC_nor.svg" width="800" alt="7_1 multi-omics">
+  <img src="assets/figures/MultiGene_chr17_75400000_76340000_FOXJ1_hiPSC_var--hiPSC_nor.svg" width="800" alt="7_1 multi-omics">
 </p>
 
 ### 7_2 / 7_3 扩展示例
@@ -579,6 +579,8 @@ demo 的定位：
 - 需要真实数据效果时，请参考上方的案例展示。
 
 ## Demo 输出与完整运行顺序
+
+仓库提供 demo/data/ 下的输入文件和 assets/figures/ 下的文档插图。按下方顺序运行示例即可生成表格、矩阵和图片。Git 会忽略本地的 demo/output/ 目录。
 
 ```text
 demo/output/

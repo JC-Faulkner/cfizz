@@ -419,3 +419,17 @@ def test_trans_saddle_matches_cooltools(tmp_path):
     assert observed[1].sum() > 0
     for a, b in zip(observed, oracle):
         np.testing.assert_allclose(a, b, equal_nan=True)
+
+
+def test_public_quick_plot_renders_contact_map(contact_files, tmp_path):
+    from cfizz.api import quick_plot_integrated
+    from cfizz.api.integrated import GenomeRange
+
+    output = tmp_path / "map"
+    quick_plot_integrated(
+        hic_file=str(contact_files[0]),
+        region=GenomeRange("chr1", 0, 2_000_000),
+        resolution=100_000, output=str(output), dpi=60, svg_dpi=60,
+    )
+    assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+    assert "<svg" in output.with_suffix(".svg").read_text()

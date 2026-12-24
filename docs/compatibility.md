@@ -89,3 +89,18 @@ duplicate or mismatched bins, retains the original sign and reports the number
 of jointly usable bins. Weakly phased and unassigned calls do not count as
 agreement. Read the paired fraction alongside correlation and agreement.
 A subsample shares reads with its parent and measures depth sensitivity.
+
+## Earlier preprocessing check
+
+On 2026-11-16, a separate Python 3.12 experiment compared NumPy 1.26.4 and
+2.5.2 with cooler 0.12.1, cooltools 0.8.0 and a rebuilt pairtools 1.1.3.
+The 100 kb and 25 kb compartment vectors and boundary pileups agreed. The
+largest other numerical difference was 4.97e-14 across 24 workflow checks.
+The BAM-to-pairs-to-balanced-mcool fixture produced identical retained records,
+pixels and weights at three resolutions.
+
+That pairtools wheel linked to a local PySam installation. Rebuilding the
+analysis wheels above does not reproduce that preprocessing environment.
+
+For TAD O/E plots, select `method="mean"` to average snippets. The default
+`method="sum"` adds them. Unbalanced O/E uses `count.avg`.

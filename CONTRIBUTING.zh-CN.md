@@ -97,7 +97,7 @@ cfizz/
 │   ├── viz/                # heatmap / compartment / TAD / loop / pileup
 │   └── config.py
 ├── examples/               # 可运行示例（冒烟测试 + 文档）
-├── demo/                   # 15 MB demo 数据集与产物
+├── demo/                   # 示例输入与本地生成的结果
 ├── assets/
 │   ├── branding/           # logo 与社交分享图
 │   └── figures/            # README 引用的图片

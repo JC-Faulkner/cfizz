@@ -97,7 +97,7 @@ cfizz/
 │   ├── viz/                # heatmap / compartment / TAD / loop / pileup
 │   └── config.py
 ├── examples/               # runnable examples (smoke tests + docs)
-├── demo/                   # 15 MB demo dataset and outputs
+├── demo/                   # demo inputs and locally generated outputs
 ├── assets/
 │   ├── branding/           # logo and social preview
 │   └── figures/            # images referenced by the README

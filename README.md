@@ -9,7 +9,7 @@
 > **本机版本 / Local build:** 已适配自建 **cooltools 0.8.0 / cooler 0.12.1**，
 > 保留本机 compartment QC、文件名与分析默认值。详见
 > [docs/compartment_0.8.0.md](docs/compartment_0.8.0.md) 与
-> [docs/numpy2_compatibility.md](docs/numpy2_compatibility.md)。
+> [docs/compatibility.md](docs/compatibility.md)。
 > This checkout adds local cooltools 0.8.0 compatibility on top of upstream;
 > local defaults and sample-free output filenames are preserved.
 
@@ -187,7 +187,7 @@ python examples/5_0_distance_decay_comparison.py
 Production data usually uses a 200 Mb maximum distance and a 0.5–5 Mb fit window; these parameters are set at the top of the script.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_0_distance_decay_comparison/7_distance_decay/distance_decay_loglog.svg" width="800" alt="distance decay">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/distance_decay_loglog.svg" width="800" alt="distance decay">
 </p>
 
 ### 5_1 Primary analysis
@@ -280,25 +280,25 @@ python examples/5_2_primary_analysis_visualization.py
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/2_visualization/heatmap/multi/multi_17_10M-12M_10kb_raw_linear.svg" width="800" alt="multi heatmap">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/multi_17_10M-12M_10kb_raw_linear.svg" width="800" alt="multi heatmap">
 </p>
 
 <p align="center"><sub>Heatmap multi (chr17:10–12 Mb, 10 kb)</sub></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/2_visualization/compartment/multi/multi_compartment_100k_chr17_0k-83M.svg" width="800" alt="multi compartment">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/multi_compartment_100k_chr17_0k-83M.svg" width="800" alt="multi compartment">
 </p>
 
 <p align="center"><sub>Compartment multi (chr17:0–83 Mb, 100 kb)</sub></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/2_visualization/tad/multi/tad_multi.svg" width="800" alt="multi TAD">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/tad_multi.svg" width="800" alt="multi TAD">
 </p>
 
 <p align="center"><sub>TAD multi (chr17:10–12 Mb, blue boundaries)</sub></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/2_visualization/loop/multi/loops_multi.svg" width="800" alt="multi loops">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/loops_multi.svg" width="800" alt="multi loops">
 </p>
 
 <p align="center"><sub>Loop multi (chr17:10–12 Mb, blue annotations)</sub></p>
@@ -355,15 +355,15 @@ python examples/5_3_primary_analysis_pileup.py
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/3_pileup/saddle/multi/multi_saddle_plot.svg" width="800" alt="saddle">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/multi_saddle_plot.svg" width="800" alt="saddle">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/3_pileup/tad_oe_pileup/multi/tad_oe_pileup_multi.svg" width="800" alt="TAD O/E pileup">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/tad_oe_pileup_multi.svg" width="800" alt="TAD O/E pileup">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/3_pileup/apa_oe/multi/apa_oe_multi.svg" width="800" alt="APA O/E">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/apa_oe_multi.svg" width="800" alt="APA O/E">
 </p>
 
 ### 6_1 Altered-feature computation
@@ -417,15 +417,15 @@ python examples/diff/6_1_differential_compute.py
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/compartment/compartment_hiPSC_var--hiPSC_nor_scatter.svg" width="800" alt="compartment diff">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/compartment_hiPSC_var--hiPSC_nor_scatter.svg" width="800" alt="compartment diff">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/tad_boundary/10b/tad_hiPSC_var_hiPSC_nor_10b_stacked_bar.svg" width="800" alt="TAD diff">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/tad_hiPSC_var_hiPSC_nor_10b_stacked_bar.svg" width="800" alt="TAD diff">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/loops/loops_hiPSC_var_hiPSC_nor_stacked_bar.svg" width="800" alt="loop diff">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/loops_hiPSC_var_hiPSC_nor_stacked_bar.svg" width="800" alt="loop diff">
 </p>
 
 ### 6_2 Altered-feature visualization
@@ -455,11 +455,11 @@ python examples/diff/6_2_differential_visualization.py
 <p align="center"><sub>B_to_A example: chr17:0–7.8 Mb (strong change)</sub></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/tad_boundary/10b/Unique_boundary/tad_chr17_6650000_7200000_Unique_boundary.svg" width="800" alt="TAD diff region">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/tad_chr17_6650000_7200000_Unique_boundary.svg" width="800" alt="TAD diff region">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/loops/gain/gain_chr17_65550000_65560000_65980000_65990000.svg" width="800" alt="loop gain">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/gain_chr17_65550000_65560000_65980000_65990000.svg" width="800" alt="loop gain">
 </p>
 
 ### 6_3 Altered-feature pileup
@@ -481,11 +481,11 @@ python examples/diff/6_3_differential_pileup.py
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/loops_apa/gain/loops_apa_gain.svg" width="800" alt="diff loop APA">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/loops_apa_gain.svg" width="800" alt="diff loop APA">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/5_1_primary_analysis_template/4_differential/hiPSC_var--hiPSC_nor/viz/tad_pileup/gain/50b/tad_pileup_gain_50b.svg" width="800" alt="diff TAD pileup">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/tad_pileup_gain_50b.svg" width="800" alt="diff TAD pileup">
 </p>
 
 ### 7_1 Multi-omics integration
@@ -531,7 +531,7 @@ quick_plot_integrated(
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/demo/output/7_1_multi_omics_integrated/MultiGene_chr17_75400000_76340000_FOXJ1_hiPSC_var--hiPSC_nor.svg" width="800" alt="7_1 multi-omics">
+  <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/MultiGene_chr17_75400000_76340000_FOXJ1_hiPSC_var--hiPSC_nor.svg" width="800" alt="7_1 multi-omics">
 </p>
 
 ### 7_2 / 7_3 Extended examples
@@ -584,6 +584,8 @@ The demo is intended to:
 - point users to the case study for real-data results.
 
 ## Demo outputs and full run order
+
+The repository includes the inputs in `demo/data/` and the README figures in `assets/figures/`. Run the steps below to generate local tables, matrices and plots in `demo/output/`. Git ignores this directory.
 
 ```text
 demo/output/

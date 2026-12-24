@@ -1,7 +1,5 @@
 """
 Distance decay log-log 曲线图与 TSV 输出模块.
-
-整合自 g_6d_distance_decay.py 参考脚本.
 """
 from __future__ import annotations
 
@@ -14,19 +12,17 @@ import matplotlib.pyplot as plt
 from typing import Dict, List, Tuple, Optional
 
 
-# cfizz 通用 7 色调色板 (用于 distance_decay 曲线 fallback 配色, 跨 sample 名稳定)
 COLOR_PALETTE: list = [
-    '#264653',  # 深青蓝
-    '#27736F',  # 青绿
-    '#299D92',  # 浅青绿
-    '#8AB17C',  # 草绿
-    '#E8C56B',  # 金黄
-    '#F2A361',  # 橙黄
-    '#E66F51',  # 橙红
+    '#264653',
+    '#27736F',
+    '#299D92',
+    '#8AB17C',
+    '#E8C56B',
+    '#F2A361',
+    '#E66F51',
 ]
 
 
-# cfizz 标准 3 sample 配色 (与 g_6d_distance_decay.py 一致)
 DEFAULT_SAMPLE_COLORS: Dict[str, str] = {
     'NC':  '#264653',
     'HH':  '#E66F51',
@@ -41,7 +37,7 @@ def get_sample_color(sample: str, sample_colors: Optional[Dict[str, str]] = None
     优先级:
       1. ``sample_colors`` dict 中显式映射 (用户指定)
       2. ``DEFAULT_SAMPLE_COLORS`` dict (NC/HH/PGS)
-      3. ``COLOR_PALETTE`` 按 sample 名 hash 索引 (任意 sample 名都拿不同色)
+      3. 按样本名的哈希值选择颜色。需要跨进程保持一致时，请显式指定颜色。
 
     Returns
     -------
@@ -52,7 +48,6 @@ def get_sample_color(sample: str, sample_colors: Optional[Dict[str, str]] = None
         return sample_colors[sample]
     if sample in DEFAULT_SAMPLE_COLORS:
         return DEFAULT_SAMPLE_COLORS[sample]
-    # fallback: 按 hash 索引 COLOR_PALETTE, 同一样本名跨运行稳定
     idx = hash(sample) % len(COLOR_PALETTE)
     return COLOR_PALETTE[idx]
 
@@ -85,10 +80,9 @@ def plot_distance_decay_curves(
         mask = (df['dist_bp'] > 0) & (df['normalized_count'] > 0)
         x_log = np.log10(df.loc[mask, 'dist_bp'].values)
         y_raw_log = np.log10(df.loc[mask, 'normalized_count'].clip(lower=1e-10).values)
-        # 每 sample 不同色 (user 传 sample_colors 优先, 否则按 COLOR_PALETTE 索引)
         sample_color = get_sample_color(sample, sample_colors)
 
-        # log10 域 savgol 平滑 (>20 点启用, 与 g_6d 一致)
+        # 在 log10 空间平滑曲线，保留原始散点。
         if len(x_log) > 20:
             from scipy.signal import savgol_filter
             w = min(21, max(3, (len(x_log) // 2) * 2 + 1))
@@ -99,7 +93,6 @@ def plot_distance_decay_curves(
         ax.plot(x_log, y_plot, label=sample, color=sample_color,
                 linewidth=0.8, zorder=5)
 
-        # scatter overlay (<=500 点叠加)
         if len(x_log) <= 500:
             ax.scatter(x_log, y_raw_log, s=0.8,
                        color=sample_color,

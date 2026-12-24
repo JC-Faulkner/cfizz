@@ -21,9 +21,7 @@ from .cooler import open_cooler
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 
-# =============================================================================
-# Cooler-based functions (using cooltools)
-# =============================================================================
+# Cooler-based insulation
 
 def compute_insulation_from_cooler(
     cooler_path: str,
@@ -77,10 +75,8 @@ def compute_insulation_from_cooler(
     """
     from cooltools.api.insulation import insulation
     
-    # Load cooler
     clr = open_cooler(cooler_path, resolution)
     
-    # Compute insulation scores
     insulation_table = insulation(
         clr,
         window_bp=sorted(windows),
@@ -140,7 +136,6 @@ def compute_insulation_and_save(
         verbose=verbose
     )
     
-    # Save to file
     output_path = Path(output_file)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(output_path, index=False, sep='\t')
@@ -148,9 +143,7 @@ def compute_insulation_and_save(
     return df
 
 
-# =============================================================================
-# Matrix-based functions (for loaded data)
-# =============================================================================
+# In-memory insulation
 
 def calculate_insulation_score(
     matrix: np.ndarray,
@@ -193,18 +186,15 @@ def calculate_insulation_score(
     """
     n_bins = matrix.shape[0]
 
-    # Create bin coordinates (assuming 1-indexed bins)
     starts = np.arange(n_bins)
     ends = starts + 1
 
-    # Calculate insulation scores for each window size
     all_scores = {}
 
     for window_size in window_sizes:
         scores = np.zeros(n_bins)
 
         for i in range(n_bins):
-            # Define the square window around bin i
             window_start = max(0, i - window_size)
             window_end = min(n_bins, i + window_size + 1)
 
@@ -218,17 +208,14 @@ def calculate_insulation_score(
                         window_sum += matrix[r, c]
                         count += 1
 
-            # Calculate insulation score
             if count > 0:
                 scores[i] = window_sum / count
             else:
                 scores[i] = np.nan
 
-        # Log2 transform
         scores = np.log2(scores + 1)
         all_scores[f'insulation_{window_size}'] = scores
 
-    # Create DataFrame
     insulation_df = pd.DataFrame({
         'start': starts,
         'end': ends,
@@ -247,10 +234,6 @@ def calculate_insulation_score(
 
     return insulation_df
 
-
-# =============================================================================
-# Helper functions
-# =============================================================================
 
 def _find_local_minima(
     values: np.ndarray,
@@ -280,16 +263,13 @@ def _find_local_minima(
     if n < 3:
         return is_boundary
 
-    # Calculate the global median
     median_val = np.nanmedian(values)
 
     for i in range(1, n - 1):
-        # Check if it's a local minimum
         if (values[i] <= values[i - 1] and
             values[i] <= values[i + 1] and
             np.isfinite(values[i])):
 
-            # Check relative drop
             avg_neighbor = (values[i - 1] + values[i + 1]) / 2
             if avg_neighbor - values[i] > threshold * abs(avg_neighbor):
                 is_boundary[i] = True
@@ -343,7 +323,6 @@ def calculate_boundary_strength(
         pos = row['start']
         pos_bin = pos // resolution
 
-        # Calculate average insulation in surrounding region
         window_start = max(0, pos_bin - window_size)
         window_end = min(len(insulation_df), pos_bin + window_size + 1)
 
@@ -363,10 +342,6 @@ def calculate_boundary_strength(
 
     return boundaries
 
-
-# =============================================================================
-# Utility functions
-# =============================================================================
 
 def read_insulation_scores(
     file_path: str,
@@ -409,14 +384,11 @@ def read_insulation_scores(
     ...     end=110_000_000
     ... )
     """
-    # Read the file
     df = pd.read_csv(file_path, sep='\t')
     
-    # Build column names based on window size
     score_col = f'log2_insulation_score_{windows}'
     boundary_col = f'is_boundary_{windows}'
     
-    # Check if columns exist
     if score_col not in df.columns:
         # Try alternative naming (without log2_)
         alt_score_cols = [c for c in df.columns if str(windows) in c and 'insulation' in c.lower()]
@@ -426,7 +398,6 @@ def read_insulation_scores(
         if alt_boundary_cols:
             boundary_col = alt_boundary_cols[0]
     
-    # Extract relevant columns
     result = pd.DataFrame({
         'chrom': df['chrom'],
         'start': df['start'],
@@ -435,11 +406,9 @@ def read_insulation_scores(
         'is_boundary': df.get(boundary_col, False) if boundary_col in df.columns else df.get(boundary_col.replace('is_', ''), False)
     })
     
-    # Filter by chromosome
     if chrom is not None:
         result = result[result['chrom'] == chrom]
     
-    # Filter by position
     if start is not None:
         result = result[result['start'] >= start]
     
@@ -506,5 +475,4 @@ def format_resolution(resolution: int) -> str:
         return f"{resolution // 1000}kb"
 
 
-# Import cooler for type hints
 import cooler

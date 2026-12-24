@@ -157,7 +157,6 @@ class CoolerReader:
         >>> # Fetch region
         >>> matrix = reader.fetch("chr1", start=1000000, end=2000000)
         """
-        # Normalize chromosome name
         chrom = self._normalize_chrom(chrom)
         
         if start is not None and end is not None:
@@ -235,11 +234,9 @@ class CoolerReader:
         chrom = chrom.strip()
         chrom_names = self.clr.chromnames
         
-        # If already in chromnames, return as is
         if chrom in chrom_names:
             return chrom
         
-        # Try adding/removing "chr" prefix
         if chrom.startswith('chr'):
             chrom_no_chr = chrom[3:]
             if chrom_no_chr in chrom_names:
@@ -323,7 +320,6 @@ def extract_contact_matrix(
     chrom_length = cooler_obj.chromsizes[chrom]
     M = cooler_obj.matrix(balance=balance, sparse=False).fetch((chrom, 0, chrom_length))
     
-    # Replace NaN with 0
     M[np.isnan(M)] = 0
     
     return M, chrom_length
@@ -349,7 +345,6 @@ def list_resolutions(mcool_path: str) -> List[int]:
     return sorted(resolution for resolution in resolutions if resolution is not None)
 
 
-# Convenience function for quick access
 def quick_fetch(
     cool_path: str,
     chrom: str,

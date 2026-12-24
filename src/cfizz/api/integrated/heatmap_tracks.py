@@ -68,7 +68,7 @@ class HeatmapTracks:
         track_colors: Optional[List[str]] = None,
         track_names: Optional[List[str]] = None,
         min_value: Optional[List[float]] = None,
-        max_value: Optional[List[float]] = None,   # T-7.4 新加(跟 min_value 对称)
+        max_value: Optional[List[float]] = None,
         **kwargs
     ) -> None:
         """
@@ -131,10 +131,8 @@ class HeatmapTracks:
         min_value : list, optional
             Minimum y-axis values
         """
-        # Determine if using multiple Hi-C
         use_multiple_hics = hic_files is not None and len(hic_files) > 1
         
-        # Prepare parameters
         if use_multiple_hics:
             hic_files_list = hic_files
             hic_cmaps_list = hic_cmaps if hic_cmaps else [hic_cmap] * len(hic_files)
@@ -148,36 +146,28 @@ class HeatmapTracks:
             loops_list = loops_paths if loops_paths else [None] * len(hic_files)
             loop_color_list = loop_color_list if loop_color_list else ['blue'] * len(hic_files)
             loop_alpha_list = loop_alpha_list if loop_alpha_list else [0.6] * len(hic_files)
-            # 修复：多 sample 分支默认值也改 50(2026-06-13 修, 跟 164 行单 sample 分支保持一致)
             loop_size_list = loop_size_list if loop_size_list else [50] * len(hic_files)
         else:
             hic_files_list = [hic_file] if hic_files is None else hic_files
             hic_cmaps_list = [hic_cmap]
             hic_labels_list = hic_labels if hic_labels else [None]
-            # 使用 flip_vertical_list 的值，而不是硬编码 [False]
             flip_list = [flip_vertical_list[0]] if flip_vertical_list else [False]
             tri_list = [triangle_ratio_list[0] if triangle_ratio_list else 1.0]
-            # 修复：使用传入的 insulation_paths，而不是强制设为 None
             insul_list = insulation_paths if insulation_paths else [None]
             win_list = window_size_list if window_size_list else [100000]
             bound_cmap_list = boundary_cmap_list if boundary_cmap_list else ['Blues_r']
             bound_alpha_list = boundary_alpha_list if boundary_alpha_list else [0.6]
-            # 修复：单样本模式也要支持 loops_paths
             loops_list = loops_paths if loops_paths else [None]
             loop_color_list = loop_color_list if loop_color_list else ['blue']
             loop_alpha_list = loop_alpha_list if loop_alpha_list else [0.6]
-            # 修复：loop_size 默认值改为 50（原来 1.0 太小看不见）
             loop_size_list = loop_size_list if loop_size_list else [50]
         
-        # Setup plot style
         setup_plot_style()
         
-        # Create figure
         cm_to_inch = 1 / 2.54
         figsize = (layout.total_width_cm * cm_to_inch, layout.total_height_cm * cm_to_inch)
         fig = plt.figure(figsize=figsize)
         
-        # Load and prepare Hi-C matrices
         matrices = []
         for hfile in hic_files_list:
             reader = read_cooler(hfile, resolution=resolution)
@@ -185,27 +175,21 @@ class HeatmapTracks:
             matrix = np.nan_to_num(matrix, nan=0.0)
             matrices.append(matrix)
         
-        # Calculate global color range
-        # 如果外部指定了 vmin/vmax，则使用外部值；否则自动计算
         all_values = np.concatenate([m[np.nonzero(m)] for m in matrices if m is not None and m.size > 0])
         if len(all_values) > 0:
             auto_vmin, auto_vmax = get_matrix_range(all_values)
-            # 外部值优先
             vmin = kwargs.get('vmin', auto_vmin)
             vmax = kwargs.get('vmax', auto_vmax)
         else:
             vmin = kwargs.get('vmin', 0.001)
             vmax = kwargs.get('vmax', 1)
         
-        # Setup normalization
         if hic_color_scale == 'log':
             norm = LogNorm(vmin=vmin, vmax=vmax)
         else:
             norm = Normalize(vmin=vmin, vmax=vmax)
         
-        # Create Hi-C axes and plot heatmaps
-        # 反转 axes 以匹配用户预期的 hics 列表顺序（hics[0] 在上方）
-        # 但保持 matrices、flip_list 等的原始顺序
+        # Reverse only the axes so hics[0] stays on top and per-sample options retain their indices.
         hic_axes_reversed = layout.hic_axes_list[::-1] if len(layout.hic_axes_list) > 1 else layout.hic_axes_list
         
         hic_axes_list = []
@@ -214,8 +198,6 @@ class HeatmapTracks:
                 ax = fig.add_axes(hic_axes_reversed[i])
                 hic_axes_list.append(ax)
                 
-                # Plot 45-degree heatmap
-                # matrices[i] 保持原始顺序（与 hics 列表对应）
                 _plot_rotated_heatmap(
                     ax,
                     matrices[i],
@@ -230,12 +212,10 @@ class HeatmapTracks:
                     triangle_ratio=tri_list[i] if i < len(tri_list) else 1.0
                 )
                 
-                # Add sample label
                 if hic_labels_list[i]:
                     ax.text(-0.02, 0.5, hic_labels_list[i], ha='right', va='center',
                            fontsize=5, rotation=90, transform=ax.transAxes)
                 
-                # Plot TAD boundaries if insulation file is provided
                 if i < len(insul_list) and insul_list[i] is not None:
                     _plot_tad_boundaries_on_heatmap(
                         ax=ax,
@@ -249,10 +229,9 @@ class HeatmapTracks:
                         boundary_alpha=bound_alpha_list[i] if i < len(bound_alpha_list) else 0.6,
                         flip_vertical=flip_list[i] if i < len(flip_list) else False,
                         triangle_ratio=tri_list[i] if i < len(tri_list) else 1.0,
-                        chrom=region.chrom  # 添加 chromosome 参数
+                        chrom=region.chrom
                     )
                 
-                # Add loops annotations if loops file is provided
                 if i < len(loops_list) and loops_list[i] is not None:
                     _add_loops_to_heatmap_45deg(
                         ax=ax,
@@ -267,8 +246,7 @@ class HeatmapTracks:
                         flip_vertical=flip_list[i] if i < len(flip_list) else False
                     )
         
-        # Add colorbar with horizontal label (for 45-degree rotated heatmap)
-        # FIX: vmin/vmax might be None (external not specified + auto failed on empty matrix)
+        # An empty matrix may leave the automatic color limits unset.
         _vmin = vmin if vmin is not None else 0.001
         _vmax = vmax if vmax is not None else 1.0
         if len(hic_axes_list) > 0:
@@ -286,10 +264,9 @@ class HeatmapTracks:
                 colorbar_height=0.15,
                 label_fontsize=5,
                 tick_fontsize=5,
-                label_orientation='horizontal'  # 水平 label（适合 45 度旋转热图）
+                label_orientation='horizontal'
             )
         
-        # Plot tracks (T-7.2 + T-7.3 + T-7.4)
         tracks_kwargs = kwargs.get('tracks_kwargs', None)
         HeatmapTracks._plot_tracks(
             fig=fig,
@@ -299,21 +276,17 @@ class HeatmapTracks:
             track_colors=track_colors,
             track_names=track_names,
             min_value=min_value,
-            max_value=max_value,    # T-7.4 新加(跟 min_value 对称,不反转,跟现有 min_value 一致)
+            max_value=max_value,
             tracks_kwargs=tracks_kwargs,
         )
 
-        # Add coordinate labels
         _add_coordinate_labels(fig, layout.coordinate_label_area, region)
 
-        # Save output
         output_path = Path(output)
         fig.savefig(f"{output_path}.png", dpi=dpi)
         fig.savefig(f"{output_path}.svg", dpi=svg_dpi)
         plt.close()
 
-    # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
     @staticmethod
     def _plot_tracks(
         fig,
@@ -323,7 +296,7 @@ class HeatmapTracks:
         track_colors=None,
         track_names=None,
         min_value=None,
-        max_value=None,    # T-7.4 新加(跟 min_value 对称)
+        max_value=None,
         tracks_kwargs=None,
     ):
         """
@@ -345,35 +318,29 @@ class HeatmapTracks:
             if i >= len(layout.tracks_axes):
                 break
 
-            # T-7.6: 反转 layout.tracks_axes 引用,让 user tracks[0] 画到顶部(贴 Hi-C)
-            # 因为 layout.tracks_axes[0] 在底部,axes[::-1][0] = axes[N-1] 在顶部
+            # Reverse the axes so the first track sits next to the contact map.
             ax = fig.add_axes(layout.tracks_axes[::-1][i])
 
-            # 提取 per-track kwargs
             tk = {}
             if tracks_kwargs and i < len(tracks_kwargs):
                 tk = dict(tracks_kwargs[i])
 
-            # 提取 styling(从外层列表)
             color = track_colors[i] if track_colors and i < len(track_colors) else '#333333'
             name = track_names[i] if track_names and i < len(track_names) else None
 
-            # 应用 color/name 到 tk(传给 create_track)
             tk['color'] = color
             if name is not None:
                 tk['name'] = name
 
-            # T-7.4: 统一提取 min_value / max_value(外层列表优先,tk 兜底)
+            # Explicit limits override the per-track defaults.
             y_min = min_value[i] if min_value and i < len(min_value) else tk.get('min_value', None)
             y_max = max_value[i] if max_value and i < len(max_value) else tk.get('max_value', None)
 
-            # 注入到 tk,create_track 会把它传给 TrackConfig.min_value/max_value
             if y_max is not None:
                 tk['max_value'] = y_max
             if y_min is not None:
                 tk['min_value'] = y_min
 
-            # 创建 track
             try:
                 track = create_track(track_file, **tk)
             except Exception as e:
@@ -385,10 +352,8 @@ class HeatmapTracks:
                 )
                 continue
 
-            # 转 region 到 TrackGenomeRange(可能类型不一样)
             track_region = TrackGenomeRange(region.chrom, region.start, region.end)
 
-            # 绘制
             try:
                 track.plot(ax, track_region)
             except Exception as e:
@@ -400,7 +365,6 @@ class HeatmapTracks:
                 )
                 continue
 
-            # title(右侧)
             if track.config.name:
                 ax.text(
                     1.02, 0.5, str(track.config.name),
@@ -409,7 +373,6 @@ class HeatmapTracks:
                     transform=ax.transAxes,
                 )
 
-            # 样式
             ax.spines['top'].set_visible(False)
             ax.spines['right'].set_visible(False)
             ax.spines['bottom'].set_visible(False)
@@ -420,7 +383,6 @@ class HeatmapTracks:
             )
 
             if is_gtf_track:
-                # GTF/BED 不需要 y 轴标签
                 ax.spines['left'].set_visible(False)
                 ax.set_yticks([])
                 ax.set_ylabel('')
@@ -434,9 +396,7 @@ class HeatmapTracks:
                 else:
                     y_min_use = max(y_min_curr, 0.0)
 
-                # T-7.7: 分情况加 headroom
-                # - 用户外部指定 max_value:忠实于用户设的值,不加 headroom
-                # - 用户没指定 max_value:加 20% headroom 避免数据截断
+                # Only add headroom when the user has left the upper limit unset.
                 if 'max_value' in tk and tk['max_value'] is not None:
                     new_min = y_min_use
                     new_max = y_max_curr
@@ -453,7 +413,6 @@ class HeatmapTracks:
                     left=True, labelleft=False,
                 )
 
-                # 手动加 y 轴标签(black text)
                 y_offset = (new_max - new_min) * 0.2
                 label_y_min = new_min + y_offset
                 label_y_max = new_max - y_offset
@@ -469,7 +428,6 @@ class HeatmapTracks:
                     transform=ax.get_yaxis_transform(),
                 )
 
-            # 隐藏 x 轴(由底部 coordinate_label_area 统一画)
             ax.set_xticks([])
             ax.set_xlabel('')
 
@@ -491,18 +449,15 @@ def _plot_rotated_heatmap(
     Plot 45-degree rotated Hi-C heatmap.
     
     """
-    # Handle colormap
     if isinstance(cmap, str):
         cmap = plt.colormaps.get_cmap(cmap)
     
     n = matrix.shape[0]
     import itertools
     
-    # Setup coordinates using actual genomic positions
     start_pos_vector = [start + resolution * i for i in range(n + 1)]
     t = np.array([[1, 0.5], [-1, 0.5]])
     
-    # Generate rotated coordinates
     if flip_vertical:
         # Lower triangle
         matrix_a = np.dot(
@@ -525,19 +480,16 @@ def _plot_rotated_heatmap(
     x = matrix_a[:, 1].reshape(n + 1, n + 1)
     y = matrix_a[:, 0].reshape(n + 1, n + 1)
     
-    # Process matrix
     processed_matrix = matrix.copy()
     mask = ~np.isnan(processed_matrix)
     if vmin is not None and vmax is not None:
         processed_matrix[mask] = np.clip(processed_matrix[mask], vmin, vmax)
     
-    # Plot
     if flip_vertical:
         im = ax.pcolormesh(x, y, processed_matrix, norm=norm, cmap=cmap)
     else:
         im = ax.pcolormesh(x, y, np.flipud(processed_matrix), norm=norm, cmap=cmap)
     
-    # Style axes
     ax.set_aspect(0.5)
     
     if flip_vertical:
@@ -608,14 +560,12 @@ def _mark_boundaries_from_insulation(
     if len(boundaries) == 0:
         return boundary_matrix
     
-    # Convert boundary positions to bin indices
     boundary_indices = []
     for _, boundary in boundaries.iterrows():
         idx = int((boundary['start'] - matrix_start) // resolution)
         if 0 <= idx < matrix_data.shape[0]:
             boundary_indices.append(idx)
     
-    # Mark boundaries based on number of boundary indices
     if len(boundary_indices) == 1:
         # Single boundary: mark the row and column
         i = boundary_indices[0]
@@ -623,11 +573,9 @@ def _mark_boundaries_from_insulation(
         boundary_matrix[:, i] = 1
     else:
         # Multiple boundaries: mark the regions BETWEEN adjacent boundaries
-        # This creates proper TAD block visualization
         for k in range(len(boundary_indices) - 1):
             i = boundary_indices[k]
             j = boundary_indices[k + 1]
-            # Mark the boundary lines
             boundary_matrix[i, i:j+1] = 1
             boundary_matrix[j, i:j+1] = 1
             boundary_matrix[i:j+1, i] = 1
@@ -681,12 +629,11 @@ def _plot_tad_boundaries_on_heatmap(
         Chromosome name for filtering
     """
     try:
-        # Read insulation data
-        # 关键修复：必须传递 chrom 参数以确保只读取目标染色体的数据
+        # Restrict boundaries to this chromosome before matching bin offsets.
         ins_data = read_insulation_scores(
             file_path=insulation_path,
             windows=window_size,
-            chrom=chrom,  # 添加 chromosome 过滤
+            chrom=chrom,
             start=matrix_start,
             end=matrix_end
         )
@@ -694,24 +641,20 @@ def _plot_tad_boundaries_on_heatmap(
         if ins_data is None or len(ins_data) == 0:
             return
         
-        # Create boundary matrix
         n = matrix_shape[0]
         mock_matrix = np.zeros((n, n))  # Dummy matrix for boundary calculation
         boundary_matrix = _mark_boundaries_from_insulation(
             ins_data, mock_matrix, matrix_start, resolution
         )
         
-        # Handle colormap
         if isinstance(boundary_cmap, str):
             cmap = plt.colormaps.get_cmap(boundary_cmap)
         
         import itertools
         
-        # Setup coordinates
         start_pos_vector = [matrix_start + resolution * i for i in range(n + 1)]
         t = np.array([[1, 0.5], [-1, 0.5]])
         
-        # Generate rotated coordinates (same as _plot_rotated_heatmap)
         if flip_vertical:
             matrix_a = np.dot(
                 np.array([
@@ -732,12 +675,10 @@ def _plot_tad_boundaries_on_heatmap(
         x = matrix_a[:, 1].reshape(n + 1, n + 1)
         y = matrix_a[:, 0].reshape(n + 1, n + 1)
         
-        # Process boundary matrix
         processed_matrix = boundary_matrix.copy()
         mask = ~np.isnan(processed_matrix)
         processed_matrix[mask] = np.clip(processed_matrix[mask], 0, 1)
         
-        # Plot boundary overlay
         if flip_vertical:
             ax.pcolormesh(x, y, processed_matrix, cmap=cmap, alpha=boundary_alpha, 
                          vmin=0, vmax=1, rasterized=True)
@@ -793,10 +734,8 @@ def _add_loops_to_heatmap_45deg(
         Whether heatmap is flipped vertically
     """
     try:
-        # Import read_loops function
         from cfizz.io.loops import read_loops
 
-        # Read loops data
         loops_data = read_loops(
             file_path=loops_path,
             chrom=chrom,
@@ -815,38 +754,27 @@ def _add_loops_to_heatmap_45deg(
         region_start = start
         matrix_size = matrix.shape[0]
 
-        # Process each loop
         loops_added = 0
         loops_skipped = 0
         for idx, loop in loops_data.iterrows():
-            # Get loop anchors (use genomic coordinates, NOT bin indices!)
             anchor1_genome = (loop['start1'] + loop['end1']) / 2
             anchor2_genome = (loop['start2'] + loop['end2']) / 2
 
-            # Check if anchors are within matrix bounds (using genomic coordinates)
             if not (region_start <= anchor1_genome < region_start + matrix_size * resolution and
                     region_start <= anchor2_genome < region_start + matrix_size * resolution):
                 loops_skipped += 1
                 continue
 
-            # Add offset to convert center point to cell edge coordinates
-            # Heatmap uses cell edges, loop uses center point
+            # Look for the strongest nearby bin to account for anchor rounding.
+            # Center each marker between opposite corners of its rotated bin.
             offset = resolution / 2
 
             if flip_vertical:
-                # 下三角热图 - v5 综合方案(王 scan + v4 bin-center)
-                # 关键改进:
-                #   1. 王 scan:在 anchor BEDPE 区间内扫描找最强信号 bin
-                #      抗 BEDPE 坐标精度误差(pyHICCUPS 输出可能 1-2 bin 区间)
-                #   2. v4 bin-center:用 heatmap 自己的 x_mesh, y_mesh 算 bin 视觉中心
-                #      精准对齐菱形 bin 中央,不靠数学推导
-                
                 import itertools
                 n = matrix.shape[0]
                 start_pos_vector = [start + resolution * i for i in range(n + 1)]
                 t = np.array([[1, 0.5], [-1, 0.5]])
                 
-                # 下三角 - 跟 _plot_rotated_heatmap L326-332 一致(不翻转)
                 matrix_a = np.dot(
                     np.array([
                         (i[1], i[0])
@@ -857,7 +785,6 @@ def _add_loops_to_heatmap_45deg(
                 x_mesh = matrix_a[:, 1].reshape(n + 1, n + 1)
                 y_mesh = matrix_a[:, 0].reshape(n + 1, n + 1)
                 
-                # 王 scan:在 anchor BEDPE 区间找最强信号 bin
                 s_l = range(int(anchor1_genome // resolution),
                             int(np.ceil((anchor1_genome + offset) / float(resolution))) + 1)
                 e_l = range(int(anchor2_genome // resolution),
@@ -878,31 +805,21 @@ def _add_loops_to_heatmap_45deg(
                     loops_skipped += 1
                     continue
                 
-                # 下三角:heatmap (k1, k2) = (si, ei)
                 k1, k2 = si, ei
                 
-                # bin 视觉中心 = 对角 2 个 cell edge 顶点平均
                 x1 = (x_mesh[k1, k2] + x_mesh[k1+1, k2+1]) / 2
                 y1 = (y_mesh[k1, k2] + y_mesh[k1+1, k2+1]) / 2
                 
-                # 对称点(transpose)
                 k1_t, k2_t = ei, si
                 x2 = (x_mesh[k1_t, k2_t] + x_mesh[k1_t+1, k2_t+1]) / 2
                 y2 = (y_mesh[k1_t, k2_t] + y_mesh[k1_t+1, k2_t+1]) / 2
             else:
-                # 上三角热图 - v5 综合方案(王 scan + v4 bin-center)
-                # 关键改进:
-                #   1. 王 scan:在 anchor BEDPE 区间内扫描找最强信号 bin
-                #      抗 BEDPE 坐标精度误差(pyHICCUPS 输出可能 1-2 bin 区间)
-                #   2. v4 bin-center:用 heatmap 自己的 x_mesh, y_mesh 算 bin 视觉中心
-                #      精准对齐菱形 bin 中央,不靠数学推导
-                
                 import itertools
                 n = matrix.shape[0]
                 start_pos_vector = [start + resolution * i for i in range(n + 1)]
                 t = np.array([[1, 0.5], [-1, 0.5]])
                 
-                # 上三角 - 跟 _plot_rotated_heatmap L335-341 一致(start_pos_vector[::-1] 翻转 x)
+                # Match the row reversal used to draw the upper triangle.
                 matrix_a = np.dot(
                     np.array([
                         (i[1], i[0])
@@ -913,7 +830,6 @@ def _add_loops_to_heatmap_45deg(
                 x_mesh = matrix_a[:, 1].reshape(n + 1, n + 1)
                 y_mesh = matrix_a[:, 0].reshape(n + 1, n + 1)
                 
-                # 王 scan:在 anchor BEDPE 区间找最强信号 bin
                 s_l = range(int(anchor1_genome // resolution),
                             int(np.ceil((anchor1_genome + offset) / float(resolution))) + 1)
                 e_l = range(int(anchor2_genome // resolution),
@@ -934,28 +850,22 @@ def _add_loops_to_heatmap_45deg(
                     loops_skipped += 1
                     continue
                 
-                # 上三角:heatmap (k1, k2) = (n-1-si, ei)
                 k1, k2 = n - 1 - si, ei
                 
-                # bin 视觉中心 = 对角 2 个 cell edge 顶点平均
                 x1 = (x_mesh[k1, k2] + x_mesh[k1+1, k2+1]) / 2
                 y1 = (y_mesh[k1, k2] + y_mesh[k1+1, k2+1]) / 2
                 
-                # 对称点(transpose:交换 si 和 ei)
                 k1_t, k2_t = n - 1 - ei, si
                 x2 = (x_mesh[k1_t, k2_t] + x_mesh[k1_t+1, k2_t+1]) / 2
                 y2 = (y_mesh[k1_t, k2_t] + y_mesh[k1_t+1, k2_t+1]) / 2
 
-            # Plot the two circular markers
-            # Marker at anchor position
             ax.scatter(x1, y1, s=loop_size, c='none', marker='o',
                       edgecolors=loop_color, alpha=loop_alpha, linewidths=0.8,
-                      zorder=10)  # Ensure loops are on top
+                      zorder=10)
 
-            # Marker at symmetric position
             ax.scatter(x2, y2, s=loop_size, c='none', marker='o',
                       edgecolors=loop_color, alpha=loop_alpha, linewidths=0.8,
-                      zorder=10)  # Ensure loops are on top
+                      zorder=10)
 
             loops_added += 1
 
@@ -1073,7 +983,6 @@ def quick_plot_integrated(
     if output is None:
         raise ValueError("output is required")
     
-    # Process Hi-C input
     hic_files = None
     hic_cmaps = None
     hic_labels = None
@@ -1084,7 +993,6 @@ def quick_plot_integrated(
         hic_cmaps = [h.get('cmap', hic_cmap) for h in hics]
         hic_labels = [h.get('name') for h in hics]
         flip_vertical_list = [h.get('flip_vertical', False) for h in hics]
-        # ⚠️ 修复: 提取 loops_paths
         loops_paths = [h.get('loops_path') for h in hics]
         loop_color_list = [h.get('loop_color', 'blue') for h in hics]
         loop_alpha_list = [h.get('loop_alpha', 0.6) for h in hics]
@@ -1094,7 +1002,6 @@ def quick_plot_integrated(
         hic_cmaps = [hic.get('cmap', hic_cmap)]
         hic_labels = [hic.get('name')]
         flip_vertical_list = [hic.get('flip_vertical', False)]
-        # ⚠️ 修复: 提取 loops_path
         loops_paths = [hic.get('loops_path')]
         loop_color_list = [hic.get('loop_color', 'blue')]
         loop_alpha_list = [hic.get('loop_alpha', 0.6)]
@@ -1107,7 +1014,6 @@ def quick_plot_integrated(
     else:
         raise ValueError("hic_file, hic, or hics is required")
     
-    # Process track input
     if tracks is not None:
         track_files_out = [t.get('file') for t in tracks]
         if track_colors is None:
@@ -1118,7 +1024,6 @@ def quick_plot_integrated(
     else:
         track_files_out = track_files if track_files else []
     
-    # Calculate layout
     # Handle case where n_tracks is 0
     track_heights = [1.0] * n_tracks if n_tracks > 0 else []
     layout = calculate_integrated_layout(
@@ -1133,7 +1038,6 @@ def quick_plot_integrated(
         hic_gap_cm=0.1
     )
     
-    # Plot
     HeatmapTracks.plot(
         hic_file=hic_files[0],
         track_files=track_files_out,
@@ -1151,14 +1055,12 @@ def quick_plot_integrated(
         flip_vertical_list=flip_vertical_list,
         track_colors=track_colors,
         track_names=track_names,
-        vmin=vmin,  # 外部指定的最小值
-        vmax=vmax,  # 外部指定的最大值
-        # TAD boundary parameters
+        vmin=vmin,
+        vmax=vmax,
         insulation_paths=insulation_paths,
         window_size_list=window_size_list,
         boundary_cmap_list=boundary_cmap_list,
         boundary_alpha_list=boundary_alpha_list,
-        # Loops annotation parameters
         loops_paths=loops_paths,
         loop_color_list=loop_color_list,
         loop_alpha_list=loop_alpha_list,

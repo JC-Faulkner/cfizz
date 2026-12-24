@@ -27,9 +27,6 @@ from cfizz.utils.coordinates import (
 )
 
 
-# =============================================================================
-# =============================================================================
-
 def get_bin_index(query_start: int, query_end: int, matrix_start: int, resolution: int) -> int:
     """
     Calculate bin index for a given genomic position.
@@ -109,10 +106,6 @@ def mark_boundaries_from_insulation(
     return marked_matrix
 
 
-# =============================================================================
-# MAIN HEATMAP FUNCTIONS - Standard Hi-C visualizations
-# =============================================================================
-
 def plot_single_heatmap(
     matrix, 
     vmin=None, 
@@ -142,7 +135,6 @@ def plot_single_heatmap(
     Returns:
         matplotlib.figure.Figure: The figure object
     """
-    # Delegate to plot_multi_heatmap with single matrix
     return plot_multi_heatmap(
         matrices=[matrix],
         sample_names=None,
@@ -225,7 +217,6 @@ def plot_heatmap(
         balance=balance
     )
     
-    # Add labels
     ax = fig.axes[0] if fig.axes else None
     if ax is not None:
         if title:
@@ -235,16 +226,11 @@ def plot_heatmap(
         if ylabel:
             ax.set_ylabel(ylabel)
     
-    # Save if path provided
     if save_path:
         fig.savefig(save_path, dpi=dpi, bbox_inches='tight')
     
     return fig
 
-
-# =============================================================================
-# Convenience wrappers: generate_* (read + plot + save)
-# =============================================================================
 
 def generate_multi_heatmap(
     file_paths: List[str],
@@ -266,10 +252,7 @@ def generate_multi_heatmap(
     dpi: int = 300
 ) -> dict:
     """
-    从多个 cooler 文件生成多子图热图（便利包装 = read + plot + save）。
-    
-    宪法对齐: §3 P3.1 单/多样本统一。内部调本地 read_matrix_from_cooler +
-    plot_multi_heatmap + save_figure / save_figure_multi_format。
+    从多个 Cooler 文件读取同一基因组区间并绘制对比热图。
     
     Parameters
     ----------
@@ -326,7 +309,6 @@ def generate_multi_heatmap(
     
     os.makedirs(output_dir, exist_ok=True)
     
-    # 1. 读所有矩阵
     matrices = []
     for fp in file_paths:
         M = read_matrix_from_cooler(fp, resolution, chrom, start_pos, end_pos, balance)
@@ -334,15 +316,12 @@ def generate_multi_heatmap(
             raise ValueError(f"无法从文件 {fp} 读取矩阵")
         matrices.append(M)
     
-    # 2. 生成输出文件名前缀
-    # 如果 end_pos 为 None，从第一个 mcool 文件获取染色体长度
     _end_pos = end_pos
     if _end_pos is None and file_paths:
         clr = open_cooler(file_paths[0], resolution)
         _end_pos = clr.chromsizes[chrom]
     
     if output_prefix is None:
-        # region 是 tuple (start_pos, end_pos)，跟 layout.py generate_output_filename 签名对齐
         # 注意: sample_name='multi' 时直接用 'multi'，避免生成 'multi.multi'
         if sample_name and sample_name != 'multi':
             prefix_name = f"multi.{sample_name}"
@@ -360,7 +339,6 @@ def generate_multi_heatmap(
     else:
         prefix = os.path.join(output_dir, output_prefix)
     
-    # 3. 绘图（本地 plot_multi_heatmap，跟宪法 P2.4-5 多样本对比对齐）
     fig = plot_multi_heatmap(
         matrices=matrices,
         sample_names=sample_names,
@@ -375,14 +353,12 @@ def generate_multi_heatmap(
         plot_size=plot_size
     )
     
-    # 4. 保存（支持单格式 / 双格式）
     # 注意: generate_output_filename 已经返回带扩展名的路径，不再重复添加
     if len(formats) == 1:
-        output_path = prefix  # prefix 已含扩展名
+        output_path = prefix
         save_figure(fig, output_path, dpi=dpi)
         return {formats[0]: output_path}
     else:
-        # 多格式 = 用 save_figure_multi_format，返回 list，转成 dict
         saved_list = save_figure_multi_format(fig, prefix, dpi=dpi, formats=formats)
         return {fmt: path for fmt, path in zip(formats, saved_list)}
 
@@ -406,10 +382,7 @@ def generate_heatmap(
     dpi: int = 300
 ) -> dict:
     """
-    从单个 cooler 文件生成热图（便利包装）。
-    
-    宪法对齐: §3 P3.1 单/多样本统一。**此函数 = generate_multi_heatmap(file_paths=[file_path]) 的特殊情况**。
-    内部直接调 generate_multi_heatmap(matrices=[M], sample_names=[sample_name])。
+    从单个 Cooler 文件读取指定区间并绘制热图。
     
     Parameters
     ----------
@@ -448,16 +421,13 @@ def generate_heatmap(
         vmin=vmin,
         vmax=vmax,
         cmap=cmap,
-        sample_name=sample_name,  # 单 sample 用 sample_name 作文件名
+        sample_name=sample_name,
         plot_size=plot_size,
         output_prefix=output_prefix,
         formats=formats,
         dpi=dpi
     )
 
-
-# =============================================================================
-# =============================================================================
 
 def read_matrix_from_cooler(file_path, resolution, chrom, start_pos, end_pos, balance=False, suppress_stderr=False):
     """
@@ -545,7 +515,6 @@ def plot_multi_heatmap(
     n_samples = len(matrices)
     n_cols = min(8, n_samples)
     
-    # plot_size is in cm (cfizz uses cm as the design unit)
     # layout function expects cm, matplotlib expects inches
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
     
@@ -555,7 +524,6 @@ def plot_multi_heatmap(
     all_values = np.concatenate([M[np.nonzero(M)] for M in matrices if M is not None])
     vmin, vmax = get_matrix_range(all_values, vmin, vmax)
     
-    # Plot subplots
     for i, M in enumerate(matrices):
         if M is None:
             continue
@@ -566,13 +534,11 @@ def plot_multi_heatmap(
         
         ax = fig.add_axes([left, bottom, layout['plot_width'], layout['plot_height']])
         
-        # Handle special values
         if color_scale == 'log':
             M = np.ma.masked_less_equal(M, 0)
         else:
             M = np.ma.masked_invalid(M)
         
-        # Plot heatmap
         if color_scale == 'log':
             sc = ax.imshow(M, cmap=cmap, aspect='auto', interpolation='none',
                           norm=LogNorm(vmin=vmin, vmax=vmax))
@@ -580,19 +546,15 @@ def plot_multi_heatmap(
             sc = ax.imshow(M, cmap=cmap, aspect='auto', interpolation='none',
                           vmin=vmin, vmax=vmax)
         
-        # Set axes
         xmin, xmax, ymin, ymax = setup_axes(ax)
         
-        # Add sample name (only if non-empty string)
         if sample_names and i < len(sample_names) and sample_names[i]:
             ax.text(0.5, 1.02, sample_names[i], 
                     transform=ax.transAxes, ha='center', va='bottom', fontsize=5)
         
-        # Add coordinate labels only on the first subplot
         if i == 0 and all(v is not None for v in [start_pos, end_pos, chrom]):
             add_coordinate_labels(ax, xmin, xmax, ymin, ymax, start_pos, end_pos, chrom, fontsize=5)
     
-    # Add shared colorbar
     setup_colorbar(
         fig=fig,
         sc=sc,
@@ -608,7 +570,6 @@ def plot_multi_heatmap(
         tick_fontsize=5
     )
     
-    # Save if path provided
     if save_path:
         fig.savefig(save_path, dpi=dpi, bbox_inches='tight')
     
@@ -663,38 +624,29 @@ def plot_oe_heatmap(
     """
     setup_plot_style()
     
-    # Calculate layout
     layout = calculate_heatmap_layout(n_plots=1, plot_size=4.0)
     
-    # Create figure
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # Add heatmap area
     ax = fig.add_axes([layout['margin_left_relative'], 
                       layout['margin_bottom_relative'], 
                       layout['plot_width'], 
                       layout['plot_height']])
     
-    # Mask invalid values
     masked_matrix = np.ma.masked_invalid(matrix)
     
-    # Plot heatmap
     norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
     im = ax.imshow(masked_matrix, cmap=cmap, aspect='auto', interpolation='none', norm=norm)
     
-    # Set axes and borders
     xmin, xmax, ymin, ymax = setup_axes(ax)
     
-    # Add coordinate labels
     if chrom:
         end = start + matrix.shape[0] * resolution
         add_coordinate_labels(ax, xmin, xmax, ymin, ymax, start, end, chrom)
     
-    # Add title
     if title:
         ax.set_title(title, fontsize=5)
     
-    # Set colorbar
     setup_colorbar(
         fig=fig,
         sc=im,
@@ -709,7 +661,6 @@ def plot_oe_heatmap(
         tick_fontsize=5
     )
     
-    # Save if path provided
     if save_path:
         fig.savefig(save_path, dpi=dpi, bbox_inches='tight')
     

@@ -27,8 +27,6 @@ from cfizz.viz.layout import (
     setup_plot_style,
     save_figure_multi_format
 )
-# 注意: setup_axes 在 heatmap 和 layout 都有, 用 heatmap 的(跟 L-2 一致)
-
 
 def extract_apa_submatrix(matrix: np.ndarray, positions: List[Tuple[int, int]], window: int = 5) -> List[np.ndarray]:
     """提取APA子矩阵
@@ -102,7 +100,7 @@ def analyze_apa(
     method: str = 'mean'
 ) -> Tuple[np.ndarray, float, float, float, float]:
     """
-    分析APA结果（主流定义，兼容旧代码）
+    汇总 APA 窗口并计算中心相对背景的富集分数。
 
     Args:
         submatrices: 子矩阵列表
@@ -174,18 +172,12 @@ def _trimmed_apa(snippets, window, corner_size, method):
 
     # 背景（左下角）
     lowerpart = avg[-corner_size:, :corner_size]
-    # 右上角
     upperpart = avg[:corner_size, -corner_size:]
-    # 中心点
     center_value = avg[window, window]
 
-    # APA score
     score = center_value / lowerpart.mean() if lowerpart.mean() != 0 else 0
-    # z-score
     z = (center_value - lowerpart.mean()) / lowerpart.std() if lowerpart.std() != 0 else 0
-    # p-value
     p = 1 - ndtr(z)
-    # maxi
     maxi = upperpart.mean() * 5
 
     return (avg, score, z, p, maxi), len(means)
@@ -262,36 +254,28 @@ def plot_apa_heatmap_visualization(
     Returns:
         matplotlib.figure.Figure: 包含热图的图形对象
     """
-    # 处理cmap参数
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
 
-    # 计算布局参数
     layout = calculate_heatmap_layout(n_plots=1, plot_size=4.0)
 
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
 
-    # 添加热图区域
     ax = fig.add_axes([layout['margin_left']/layout['total_width'],
                       layout['margin_bottom']/layout['total_height'],
                       layout['plot_width'],
                       layout['plot_height']])
 
-    # 应用 color_scale 变换 (linear / log2 / log10) — 先变换再 derive vmin/vmax
     matrix_disp = _apply_apa_color_scale(matrix, color_scale)
 
     # 获取矩阵范围 — 必须从 matrix_disp 派生, 否则 vmin/vmax 与显示数据尺度不一致
     vmin, vmax = get_matrix_range(matrix_disp, vmin, vmax)
 
-    # 绘制热图
     sc = ax.imshow(matrix_disp, cmap=cmap, aspect='auto', interpolation='none',
                   vmax=vmax, vmin=vmin)
 
-    # 设置坐标轴和边框
     setup_axes(ax)
 
-    # 添加颜色条
     setup_colorbar(
         fig=fig,
         sc=sc,
@@ -347,7 +331,6 @@ def plot_apa_heatmap(
         cbar_label: 颜色条标签. None → 按 balance 自动选.
         color_scale: 颜色变换 'linear'/'log2'/'log10'/'log10_linear', 默认 'linear'.
     """
-    # 1. 读取loops数据
     loops_data = read_loops(loops_path)
 
     windows = _loop_windows(mcool_path, loops_data, resolution, window, min_distance,
@@ -356,7 +339,6 @@ def plot_apa_heatmap(
     if not count:
         raise ValueError("No valid cis loops for APA")
 
-    # 4. 绘制热图
     fig = plot_apa_heatmap_visualization(
         matrix=avg,
         vmin=vmin,
@@ -368,7 +350,6 @@ def plot_apa_heatmap(
         color_scale=color_scale,
     )
 
-    # 5. 保存图片
     save_figure_multi_format(fig, output_path, dpi=dpi)
 
 def calculate_multi_apa(
@@ -403,7 +384,6 @@ def calculate_multi_apa(
         sample_names: 样本名称列表
         all_loop_counts: 所有样本成功提取的loops数量列表
     """
-    # 生成样本名称 - 优先使用外部传入的
     if sample_names is None:
         sample_names = []
         for path in mcool_paths:
@@ -416,16 +396,13 @@ def calculate_multi_apa(
     if not n_samples or len(loops_paths) != n_samples or len(sample_names) != n_samples:
         raise ValueError("Expected one map, loop file and name per sample")
 
-    # 存储所有样本的APA结果
     all_avg_matrices = []
     all_scores = []
     all_loop_counts = []
 
-    # 处理每个样本
     for i, (mcool_path, loops_path, sample_name) in enumerate(zip(mcool_paths, loops_paths, sample_names)):
         print(f"\n处理样本 {i+1}/{n_samples}: {sample_name}")
 
-        # 1. 读取loops数据
         loops_data = read_loops(loops_path)
 
         windows = _loop_windows(mcool_path, loops_data, resolution, window, min_distance,
@@ -469,18 +446,14 @@ def visualize_multi_apa(
         cbar_label: 颜色条标签. None → 按 balance 自动选.
         color_scale: 颜色变换 'linear'/'log2'/'log10'/'log10_linear', 默认 'linear'.
     """
-    # 处理cmap参数
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
 
-    # 计算布局参数
     setup_plot_style()
     n_samples = len(sample_names)
     n_cols = n_samples
-    # n_cols = min(8, n_samples)  # 每行最多8个子图
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
 
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
 
     # 计算所有矩阵的统一颜色范围 — 先应用 color_scale 变换再 derive, 避免 vmin/vmax 与显示数据尺度不一致
@@ -492,26 +465,19 @@ def visualize_multi_apa(
     vmin, vmax = get_matrix_range(all_values, vmin, vmax)
     print(f"统一颜色范围: vmin={vmin:.4f}, vmax={vmax:.4f}")
 
-    # 绘制所有子图
-    sc = None  # 初始化 sc 以防没有有效矩阵
+    sc = None
     for i, (avg, score, sample_name) in enumerate(zip(all_avg_matrices, all_scores, sample_names)):
-        # 获取loops数量（如果有的话）
         loop_count = loop_counts[i] if loop_counts and i < len(loop_counts) else None
 
-        # 计算子图位置（相对位置）
         col = i % n_cols
         row = i // n_cols
 
-        # 计算子图位置，使用与plot_multi_heatmap相同的逻辑
         left = layout['margin_left']/layout['total_width'] + col * (layout['plot_width'] + layout['hspace'])
         bottom = layout['margin_bottom']/layout['total_height'] + (layout['n_rows'] - 1 - row) * (layout['plot_height'] + layout['vspace'])
 
-        # 添加子图
         ax = fig.add_axes([left, bottom, layout['plot_width'], layout['plot_height']])
 
-        # 判断是否为无loops样本
         if avg is None or (isinstance(avg, np.ndarray) and np.all(np.isnan(avg))):
-            # 空子图，不画热图
             ax.axis('off')
             title_text = f"{sample_name}\nno loops"
             if loop_count is not None:
@@ -521,24 +487,19 @@ def visualize_multi_apa(
                 ax.text(0.0, 1.01, "APA\nscore:", transform=ax.transAxes, fontsize=5, ha='left', va='bottom')
             continue
 
-        # 正常绘制热图
-        # 应用 color_scale 变换 (linear / log2 / log10)
         avg_disp = _apply_apa_color_scale(avg, color_scale)
         sc = ax.imshow(avg_disp, cmap=cmap, aspect='auto', interpolation='none',
                       vmax=vmax, vmin=vmin)
 
-        # 设置坐标轴和边框
         setup_axes(ax)
 
-        # 添加样本名称和分数
         title_text = f"{sample_name}\n{score:.4g}"
         if loop_count is not None:
             title_text += f"\n({loop_count} loops)"
-        ax.set_title(title_text, fontsize=5, pad=2)  # 减小标题与图片的间距
-        if i == 0:  # 只在第一个子图添加APA score标签
+        ax.set_title(title_text, fontsize=5, pad=2)
+        if i == 0:
             ax.text(0.0, 1.01, "APA\nscore:", transform=ax.transAxes, fontsize=5, ha='left', va='bottom')
 
-    # 添加颜色条
     if sc is not None:
         setup_colorbar(
             fig=fig,
@@ -555,7 +516,6 @@ def visualize_multi_apa(
             label=cbar_label if cbar_label is not None else _default_apa_label(balance)
         )
 
-    # 保存图片
     save_figure_multi_format(fig, output_path, dpi=dpi)
 
 def plot_multi_apa_heatmap(
@@ -603,7 +563,6 @@ def plot_multi_apa_heatmap(
     Returns:
         Dict[str, float]: 样本名称到APA分数的映射
     """
-    # 1. 计算APA结果
     all_avg_matrices, all_scores, used_sample_names, all_loop_counts = calculate_multi_apa(
         mcool_paths=mcool_paths,
         loops_paths=loops_paths,
@@ -617,7 +576,6 @@ def plot_multi_apa_heatmap(
         method=method,
     )
 
-    # 2. 可视化结果
     visualize_multi_apa(
         all_avg_matrices=all_avg_matrices,
         all_scores=all_scores,
@@ -634,22 +592,10 @@ def plot_multi_apa_heatmap(
         color_scale=color_scale,
     )
 
-    # 3. 返回APA分数
     return dict(zip(used_sample_names, all_scores))
 
 
-# =============================================================================
-# O/E APA pileup (阶段 2 新增)
-# =============================================================================
-# 设计思路:
-#   1. 子矩阵抽取走 cooltools.pileup (原生支持 BEDPE features_df + expected_df)
-#      — 与 viz/pileup.py:cooltools_tad_pileup 同一套基础设施
-#   2. 累积方式自写: np.nanmean / np.nanmedian / np.nansum (跟 TAD pileup.method 对齐)
-#   3. 颜色变换 log2(obs/exp) (与 TAD O/E pileup 对齐)
-#   4. 复用 cfizz.analyze.compartment.get_view_df (跟 6_3 / 5_3 O/E pileup 一致)
-#   5. 不复用现有 extract_submatrix_for_loop / analyze_apa (O/E 模式语义不同,
-#      1/99% 异常值截断和 APA score 在 O/E 模式下不适用)
-
+# O/E APA uses cooltools snippets without the raw APA percentile filter.
 
 def _read_loops_for_cooltools_pileup(loops_path: str) -> pd.DataFrame:
     """
@@ -666,8 +612,6 @@ def _read_loops_for_cooltools_pileup(loops_path: str) -> pd.DataFrame:
         列: chrom1, start1, end1, chrom2, start2, end2
     """
     loops_data = read_loops(loops_path)
-    # read_loops 已经返回 6 列 BEDPE (chrom1/start1/end1/chrom2/start2/end2)
-    # 但保险起见, 显式取这几列
     required = ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2']
     missing = [c for c in required if c not in loops_data.columns]
     if missing:
@@ -754,11 +698,9 @@ def compute_apa_oe_pileup_single(
     if sample_name is None:
         sample_name = cooler_basename(mcool_path)
 
-    # 1) 读 loops → BEDPE features_df
     loops_bedpe = _read_loops_for_cooltools_pileup(loops_path)
     print(f"  → {sample_name}: {len(loops_bedpe)} loops loaded for O/E pileup")
 
-    # 2) cooltools.pileup
     clr = open_cooler(mcool_path, resolution)
     view_df = get_view_df(clr)
 
@@ -768,20 +710,18 @@ def compute_apa_oe_pileup_single(
         batch_size=batch_size,
     )
 
-    # 4) 颜色变换
     if color_scale == 'log2':
         mtx_disp = np.log2(np.ma.masked_less_equal(mtx, 0).filled(1e-10))
         auto_label = 'log2(obs/exp)'
     elif color_scale == 'log10':
         mtx_disp = np.log10(np.ma.masked_less_equal(mtx, 0).filled(1e-10))
         auto_label = 'log10(obs/exp)'
-    else:  # 'linear'
+    else:
         mtx_disp = mtx
         auto_label = 'obs/exp'
 
     final_cbar_label = cbar_label if cbar_label is not None else auto_label
 
-    # 5) 画图
     layout = calculate_heatmap_layout(n_plots=1, plot_size=plot_size)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     ax = fig.add_axes([
@@ -795,9 +735,7 @@ def compute_apa_oe_pileup_single(
 
     from cfizz.viz.heatmap import setup_axes
     setup_axes(ax)
-    # 计算 APA score (基于未变换的 obs/exp 矩阵 mtx)
-    # score = center_value / corner_mean, 反映 loop 中心相对角落的富集倍数
-    # corner_size=3 匹配 analyze_apa 默认值
+    # Use untransformed O/E for the ratio of center to lower-left background.
     D = mtx.shape[0]
     window_px = D // 2
     apa_corner_size = 3
@@ -805,16 +743,12 @@ def compute_apa_oe_pileup_single(
     corner_mean = mtx[-apa_corner_size:, :apa_corner_size].mean()
     apa_score = center_val / corner_mean if corner_mean > 0 else 0.0
 
-    # Title 风格 (模仿 visualize_multi_apa L557-563):
-    # sample_name\nscore\n(N loops)
     title_text = f"{sample_name}\n{apa_score:.4g}"
     if len(loops_bedpe) > 0:
         title_text += f"\n({len(loops_bedpe)} loops)"
     ax.set_title(title_text, fontsize=5, pad=2)
-    # "APA\nscore:" 标签 (single 永远是 i=0, 也加)
     ax.text(0.0, 1.01, "APA\nscore:", transform=ax.transAxes, fontsize=5, ha='left', va='bottom')
 
-    # 6) colorbar
     from cfizz.viz.heatmap import setup_colorbar
     setup_colorbar(
         fig=fig, sc=sc, vmin=vmin, vmax=vmax, balance=balance,
@@ -827,7 +761,6 @@ def compute_apa_oe_pileup_single(
         label=final_cbar_label,
     )
 
-    # 7) 保存
     save_figure_multi_format(fig, output_path, dpi=dpi)
     return output_path
 
@@ -890,9 +823,8 @@ def compute_apa_oe_pileup_multi(
     if len(sample_names) != n_samples:
         raise ValueError("Expected one name per sample")
 
-    # 1) per-sample 跑 cooltools.pileup + 聚合
     all_matrices = []
-    all_loop_counts = []  # 跟踪每个 sample 的 loop 数 (title 显示用)
+    all_loop_counts = []
     for i in range(n_samples):
         mcool_path = mcool_paths[i]
         loops_path = loops_paths[i]
@@ -913,7 +845,6 @@ def compute_apa_oe_pileup_multi(
         )
         all_matrices.append(mtx)
 
-    # 2) 颜色变换 (per-matrix)
     if color_scale == 'log2':
         all_matrices_disp = [
             np.log2(np.ma.masked_less_equal(m, 0).filled(1e-10))
@@ -926,13 +857,12 @@ def compute_apa_oe_pileup_multi(
             for m in all_matrices
         ]
         auto_label = 'log10(obs/exp)'
-    else:  # 'linear'
+    else:
         all_matrices_disp = all_matrices
         auto_label = 'obs/exp'
 
     final_cbar_label = cbar_label if cbar_label is not None else auto_label
 
-    # 3) 多 panel 画图
     n_cols = min(8, n_samples)
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
@@ -954,9 +884,7 @@ def compute_apa_oe_pileup_multi(
         sc = ax.imshow(mtx_disp, cmap=cmap, aspect='auto', interpolation='none',
                        vmin=vmin, vmax=vmax)
         setup_axes(ax)
-        # 计算 APA score (基于未变换的 obs/exp 矩阵 mtx)
-        # score = center_value / corner_mean, 反映 loop 中心相对角落的富集倍数
-        # corner_size=3 匹配 analyze_apa 默认值
+        # Calculate enrichment before the display transform.
         D = mtx.shape[0]
         window_px = D // 2
         apa_corner_size = 3
@@ -964,17 +892,13 @@ def compute_apa_oe_pileup_multi(
         corner_mean = mtx[-apa_corner_size:, :apa_corner_size].mean()
         apa_score = center_val / corner_mean if corner_mean > 0 else 0.0
 
-        # Title 风格 (模仿 visualize_multi_apa L557-563):
-        # sample_name\nscore\n(N loops)
         title_text = f"{sample_name}\n{apa_score:.4g}"
         if n_loops > 0:
             title_text += f"\n({n_loops} loops)"
         ax.set_title(title_text, fontsize=5, pad=2)
-        # "APA\nscore:" 标签只在第一个子图加
         if i == 0:
             ax.text(0.0, 1.01, "APA\nscore:", transform=ax.transAxes, fontsize=5, ha='left', va='bottom')
 
-    # 4) 共享 colorbar
     if sc is not None:
         setup_colorbar(
             fig=fig, sc=sc, vmin=vmin, vmax=vmax, balance=balance,
@@ -987,6 +911,5 @@ def compute_apa_oe_pileup_multi(
             label=final_cbar_label,
         )
 
-    # 5) 保存
     save_figure_multi_format(fig, output_path, dpi=dpi)
     return {sample_names[i]: output_path for i in range(n_samples)}

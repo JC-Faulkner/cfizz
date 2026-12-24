@@ -25,9 +25,6 @@ from .layout import (
 from ..io.cooler import read_cooler, open_cooler
 
 
-# cooltools 0.8.0 already handles named region coordinates. Keep its native
-# snippers so importing cfizz does not replace dependency implementations.
-
 def setup_axes(ax):
     """
     设置坐标轴和边框 - 隐藏所有刻度和边框
@@ -48,7 +45,6 @@ def setup_axes(ax):
         bottom=False, top=False, left=False, right=False,
         labelbottom=False, labeltop=False, labelleft=False, labelright=False
     )
-    # 无边框版本
     for spine in ['right', 'top', 'bottom', 'left']:
         ax.spines[spine].set_linewidth(0)
     
@@ -75,19 +71,16 @@ def get_matrix_range(matrix, vmin=None, vmax=None):
     tuple : (vmin, vmax)
     """
     if vmin is None or vmax is None:
-        # 获取所有非零值,然后排除 NaN(np.nonzero 不排除 NaN,会污染 min/percentile)
+        # NaN compares unequal to zero and would invalidate the percentile.
         nonzero = matrix[np.nonzero(matrix)]
         valid = nonzero[~np.isnan(nonzero)]
         
         if vmin is None:
-            # 使用有效值的最小值
             vmin = np.min(valid) if valid.size > 0 else 0
             
         if vmax is None:
             if valid.size > 0:
-                # 使用93百分位数
                 perc = np.percentile(valid, 93)
-                # 找到最接近perc的实际值
                 vmax = valid[np.abs(valid - perc).argmin()]
             else:
                 vmax = 1
@@ -174,7 +167,6 @@ def analyze_oe_boundary_pileup(
     mask_diagonal: bool = True,
     mask_width: int = 1,
     title: str = None,
-    # ↓↓↓ T-6.5 新加 4 参数 ↓↓↓
     cbar_label: Optional[str] = None,
     label_orientation: str = 'vertical',
     color_scale_for_cbar: str = 'linear',
@@ -235,10 +227,8 @@ def analyze_oe_boundary_pileup(
         save_figure_multi_format
     )
     
-    # 设置绘图样式
     setup_plot_style()
     
-    # 处理 cmap
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
     
@@ -248,11 +238,9 @@ def analyze_oe_boundary_pileup(
     if mask_diagonal:
         _mask_diagonal(pileup_matrix, mask_width)
 
-    # 计算 vmin/vmax
     if vmin is None or vmax is None:
         vmin, vmax = get_matrix_range(pileup_matrix, vmin, vmax)
     
-    # 创建图表
     layout = calculate_heatmap_layout(n_plots=1, plot_size=4.0)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
@@ -263,7 +251,6 @@ def analyze_oe_boundary_pileup(
         layout['plot_height']
     ])
     
-    # 绘制热图
     pileup_matrix_masked = np.ma.masked_invalid(pileup_matrix)
     im = ax.imshow(
         pileup_matrix_masked, 
@@ -274,15 +261,12 @@ def analyze_oe_boundary_pileup(
         vmax=vmax
     )
     
-    # 设置坐标轴和边框
     setup_axes(ax)
     
-    # 设置标签
     window = flank // resolution
     ax.set_xlabel('boundary position')
     ax.set_ylabel('boundary position')
     
-    # 添加 colorbar
     from .colorbar import setup_colorbar
     setup_colorbar(
         fig=fig,
@@ -301,7 +285,6 @@ def analyze_oe_boundary_pileup(
         label_orientation=label_orientation,
     )
     
-    # 保存图表
     save_figure_multi_format(fig, output_path, dpi=dpi)
     print(f"✅ OE TAD 边界累计图已保存: {output_path}")
 
@@ -414,7 +397,6 @@ def plot_pileup_heatmap(
     balance: bool = False,
     color_scale: str = 'linear',
     label: str = '',
-    # ↓↓↓ T-6.5 新加 4 参数 ↓↓↓
     cbar_label: Optional[str] = None,
     label_orientation: str = 'vertical',
     color_scale_for_cbar: Optional[str] = None,
@@ -447,17 +429,13 @@ def plot_pileup_heatmap(
     label : str
         Colorbar label
     """
-    # 设置绘图样式
     setup_plot_style()
     
-    # 处理 cmap
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
     
-    # 计算 vmin/vmax 使用非零值
     vmin, vmax = get_matrix_range(matrix, vmin, vmax)
 
-    # Create figure with proper layout
     layout = calculate_heatmap_layout(n_plots=1, plot_size=4.0)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
 
@@ -468,13 +446,11 @@ def plot_pileup_heatmap(
         layout['plot_height']
     ])
 
-    # Handle special values
     if color_scale == 'log':
         matrix = np.ma.masked_less_equal(matrix, 0)
     else:
         matrix = np.ma.masked_invalid(matrix)
     
-    # 绘制热图
     if color_scale == 'log':
         im = ax.imshow(matrix, cmap=cmap, aspect='auto', interpolation='none',
                        norm=LogNorm(vmin=vmin, vmax=vmax))
@@ -482,15 +458,12 @@ def plot_pileup_heatmap(
         im = ax.imshow(matrix, cmap=cmap, aspect='auto', interpolation='none',
                        vmin=vmin, vmax=vmax)
     
-    # 设置坐标轴和边框
     setup_axes(ax)
     
-    # 设置标签
     window = flank // resolution
     ax.set_xlabel('boundary position')
     ax.set_ylabel('boundary position')
     
-    # 添加 colorbar
     from .colorbar import setup_colorbar
     setup_colorbar(
         fig=fig,
@@ -509,7 +482,6 @@ def plot_pileup_heatmap(
         label_orientation=label_orientation,
     )
     
-    # 保存图表
     save_figure_multi_format(fig, output_path, dpi=dpi)
     print(f"✅ OE TAD 边界累计图已保存: {output_path}")
 
@@ -572,12 +544,10 @@ def analyze_tad_boundary_pileup(
     -------
     None
     """
-    # Select top N boundaries if specified
     if top_n is not None and 'insulation_score' in tad_boundaries.columns:
         tad_boundaries = tad_boundaries.nsmallest(top_n, 'insulation_score')
         print(f"Using top {top_n} boundaries with lowest insulation score")
     
-    # T-6.9: 调统一 cooltools_tad_pileup（风格 1:balance）
     clr_obj = open_cooler(mcool_path, resolution)
     mtx = cooltools_tad_pileup(
         clr=clr_obj,
@@ -590,7 +560,6 @@ def analyze_tad_boundary_pileup(
         batch_size=batch_size,
     )
     
-    # Apply log10 transformation if specified
     if color_scale == 'log10_linear':
         mtx = np.log10(np.ma.masked_less_equal(mtx, 0).filled(1e-10))
         colorbar_label = 'log10(Hi-C)'
@@ -599,7 +568,6 @@ def analyze_tad_boundary_pileup(
         colorbar_label = label if label else ''
         plot_color_scale = color_scale
     
-    # Plot heatmap
     plot_pileup_heatmap(
         matrix=mtx,
         flank=flank,
@@ -631,17 +599,14 @@ def plot_multi_tad_boundary_pileup(
     n_processes: int = None,
     color_scale: str = 'log10_linear',
     top_n: Optional[int] = None,
-    plot_size: float = 4.0,             # T-6.17: 默认 4cm(跟其它 viz 统一)
-    # ↓↓↓ T-6.5 新加 4 参数 ↓↓↓
+    plot_size: float = 4.0,             # cm
     cbar_label: Optional[str] = None,
     label_orientation: str = 'vertical',
     color_scale_for_cbar: Optional[str] = None,
     cbar_height: float = 0.15,
-    # ↓↓↓ 已有的 2 个参数 ↓↓↓
     expected_df: Optional[pd.DataFrame] = None,
     view_df: Optional[pd.DataFrame] = None,
-    # ↓↓↓ T-6.12 新加 ↓↓↓
-    expected_dfs: Optional[List[Optional[pd.DataFrame]]] = None,  # 每个 sample 自己的 expected_df
+    expected_dfs: Optional[List[Optional[pd.DataFrame]]] = None,
     batch_size: Optional[int] = None,
 ) -> None:
     """Plot multi-sample TAD boundary pileup comparison.
@@ -687,10 +652,8 @@ def plot_multi_tad_boundary_pileup(
         e.g. expected_dfs=[df_50_1, df_50_2] means sample 0 uses df_50_1, sample 1 uses df_50_2.
         Element can be None = that sample uses balance path (no P(s) division).
     """
-    # 设置绘图样式
     setup_plot_style()
     
-    # 处理 cmap
     if isinstance(cmap, str):
         cmap = plt.colormaps[cmap]
     
@@ -702,26 +665,21 @@ def plot_multi_tad_boundary_pileup(
     assert len(boundaries_list) == n_samples
     assert len(sample_names) == n_samples
     
-    # Calculate all pileup matrices
     all_matrices = []
     for i in range(n_samples):
         boundaries = boundaries_list[i]
         
-        # Select top N if specified
         if top_n is not None and 'insulation_score' in boundaries.columns:
             boundaries = boundaries.nsmallest(top_n, 'insulation_score')
             print(f"Sample {sample_names[i]}: using top {top_n} boundaries")
         
-        # 决定该 sample 走 obs/exp 还是 balance
-        # T-6.12: expected_dfs 优先,其次用 expected_df(backward compat)
+        # Per-sample expected curves take precedence over the shared curve.
         if expected_dfs is not None:
             sample_expected = expected_dfs[i]
         elif expected_df is not None:
             sample_expected = expected_df
         else:
             sample_expected = None
-        # Use one path so O/E and balanced plots honor the same aggregation,
-        # weighting, view and process-count arguments.
         clr_obj = open_cooler(mcool_paths[i], resolution)
         mtx = cooltools_tad_pileup(
             clr=clr_obj,
@@ -735,17 +693,14 @@ def plot_multi_tad_boundary_pileup(
             batch_size=batch_size,
         )
         
-        # 颜色缩放
         if color_scale == 'log10_linear':
             mtx = np.log10(np.ma.masked_less_equal(mtx, 0).filled(1e-10))
-        elif color_scale == 'log2':  # ← 新加分支
+        elif color_scale == 'log2':
             mtx = np.log2(np.ma.masked_less_equal(mtx, 0).filled(1e-10))
         
         all_matrices.append(mtx)
     
-    # Get unified vmin/vmax from non-zero non-NaN values across all matrices
-    # 排除 NaN:np.nonzero 不排除 NaN(NaN != 0 是 True),会污染 min/percentile
-    # 跟 T-6.10 viz/pileup.py:60 get_matrix_range 修法一致
+    # Use the same color limits across samples and exclude missing pixels and zeros.
     all_values_list = []
     for m in all_matrices:
         if not np.any(m):
@@ -776,16 +731,13 @@ def plot_multi_tad_boundary_pileup(
         auto_label = ''
         plot_color_scale = color_scale
 
-    # ↓↓↓ T-6.5: 优先用入参 cbar_label,否则用自动算的 auto_label ↓↓↓
     final_label = cbar_label if cbar_label is not None else auto_label
     final_cbar_scale = color_scale_for_cbar if color_scale_for_cbar is not None else plot_color_scale
     
-    # Create figure
     n_cols = min(8, n_samples)
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # 设置字体
     plt.rcParams['font.family'] = 'Arial'
     plt.rcParams['font.size'] = 5
     
@@ -796,7 +748,6 @@ def plot_multi_tad_boundary_pileup(
         bottom = layout['margin_bottom'] / layout['total_height'] + (layout['n_rows'] - 1 - row) * (layout['plot_height'] + layout['vspace'])
         ax = fig.add_axes([left, bottom, layout['plot_width'], layout['plot_height']])
         
-        # Handle special values
         if plot_color_scale == 'log':
             matrix = np.ma.masked_less_equal(matrix, 0)
             im = ax.imshow(matrix, cmap=cmap, aspect='auto', interpolation='none',
@@ -806,10 +757,8 @@ def plot_multi_tad_boundary_pileup(
             im = ax.imshow(matrix, cmap=cmap, aspect='auto', interpolation='none',
                            vmin=vmin, vmax=vmax)
         
-        # 设置坐标轴和边框
         setup_axes(ax)
         
-        # Set title (使用 Arial 字体)
         ax.text(0.5, 1.02, name, 
                 transform=ax.transAxes, ha='center', va='bottom', 
                 fontsize=5, fontname='Arial')
@@ -818,7 +767,6 @@ def plot_multi_tad_boundary_pileup(
             ax.set_xlabel('boundary position')
             ax.set_ylabel('boundary position')
     
-    # Add colorbar
     from .colorbar import setup_colorbar
     setup_colorbar(
         fig=fig,
@@ -837,13 +785,10 @@ def plot_multi_tad_boundary_pileup(
         label_orientation=label_orientation,
     )
     
-    # Save figure
     save_figure_multi_format(fig, output_path, dpi=dpi)
 
 
-# =============================================================================
 # Legacy functions for backward compatibility
-# =============================================================================
 
 def plot_pileup(
     matrices: List[np.ndarray],
@@ -903,7 +848,6 @@ def plot_pileup(
     fig : plt.Figure
         Matplotlib figure
     """
-    # Aggregate matrices
     aggregate_matrix = np.zeros((2 * window_size, 2 * window_size))
     count = 0
     
@@ -912,7 +856,6 @@ def plot_pileup(
     for matrix, pos in zip(matrices, center_positions):
         start_bin = pos // resolution
         
-        # Calculate extraction bounds
         start_extract = max(0, start_bin - half_window)
         end_extract = min(matrix.shape[0], start_bin + half_window)
         
@@ -921,17 +864,14 @@ def plot_pileup(
         if extract_size > 0:
             region = matrix[start_extract:end_extract, start_extract:end_extract]
             
-            # Calculate padding
             pad_before = half_window - (start_bin - start_extract)
             pad_after = half_window - (end_extract - start_bin)
             
-            # Create padded region
             padded = np.full((window_size, window_size), np.nan)
             actual_start = max(0, pad_before)
             actual_end = window_size - max(0, pad_after)
             padded[actual_start:actual_end, actual_start:actual_end] = region
             
-            # Accumulate
             aggregate_matrix = np.nansum(np.dstack([aggregate_matrix, padded]), axis=2)
             count += 1
     
@@ -940,28 +880,22 @@ def plot_pileup(
     
     aggregate_matrix /= count
     
-    # Set colormap
     if cmap is None:
         cmap = setup_ratio_colormap()
     
-    # Create figure
     fig, ax = plt.subplots(figsize=figsize)
     
-    # Plot aggregate matrix
     norm = Normalize(vmin=vmin, vmax=vmax)
     im = ax.imshow(aggregate_matrix, cmap=cmap, norm=norm, origin='lower')
     
-    # Mark center
     if show_center:
         center = window_size
         ax.axhline(y=center, color='white', linewidth=1, linestyle='--', alpha=0.7)
         ax.axvline(x=center, color='white', linewidth=1, linestyle='--', alpha=0.7)
     
-    # Set axis labels
     ax.set_xlabel('Position relative to center', fontsize=10)
     ax.set_ylabel('Position relative to center', fontsize=10)
     
-    # Set ticks
     tick_positions = [0, window_size // 2, window_size, window_size + window_size // 2, 2 * window_size]
     tick_labels = ['-{:.0f}'.format(window_size), '-{:.0f}'.format(window_size // 2), '0', 
                    '+{:.0f}'.format(window_size // 2), '+{:.0f}'.format(window_size)]
@@ -970,13 +904,11 @@ def plot_pileup(
     ax.set_yticks(tick_positions)
     ax.set_yticklabels(tick_labels, fontsize=8)
     
-    # Add title
     if title:
         ax.set_title(f'{title} (n={count})', fontsize=10)
     else:
         ax.set_title(f'Aggregate Pileup (n={count})', fontsize=10)
     
-    # Add colorbar
     cbar = plt.colorbar(im, ax=ax, shrink=0.8)
     cbar.set_label(colorbar_label, fontsize=10)
     
@@ -1042,7 +974,6 @@ def plot_multi_pileup(
         axes = np.array([axes])
     axes = axes.flatten()
     
-    # Set colormap
     if cmap is None:
         cmap = setup_ratio_colormap()
     
@@ -1063,11 +994,9 @@ def plot_multi_pileup(
         ax.set_yticks([])
         ax.set_title(title, fontsize=8)
     
-    # Hide unused axes
     for j in range(i + 1, len(axes)):
         axes[j].axis('off')
     
-    # Add shared colorbar
     fig.subplots_adjust(right=0.92)
     cbar_ax = fig.add_axes([0.94, 0.15, 0.02, 0.7])
     cbar = fig.colorbar(im, cax=cbar_ax)

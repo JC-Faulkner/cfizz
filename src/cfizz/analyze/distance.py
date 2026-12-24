@@ -141,7 +141,6 @@ def fit_exponential(
         popt, _ = curve_fit(exp_func, distances, contacts, p0=[1, 1000000], maxfev=5000)
         A, lambda_val = popt
         
-        # Calculate R-squared
         y_mean = np.mean(contacts)
         SS_tot = np.sum((contacts - y_mean) ** 2)
         predicted = exp_func(distances, A, lambda_val)
@@ -178,7 +177,6 @@ def calculate_decay_rate(
     if len(contacts) < window_size:
         return 0
     
-    # Calculate decay rate in sliding windows
     rates = []
     
     for i in range(len(contacts) - window_size + 1):
@@ -224,7 +222,6 @@ def calculate_decay_profile(
     if len(distances) == 0:
         return pd.DataFrame(columns=['distance', 'contact', 'log_distance', 'log_contact'])
     
-    # Bin by distance
     bin_edges = np.arange(0, max_distance + bin_size, bin_size)
     binned_distances = []
     binned_contacts = []
@@ -242,7 +239,6 @@ def calculate_decay_profile(
         'log_contact': np.log10(binned_contacts)
     })
     
-    # Fit power law
     if len(binned_distances) > 2:
         A, alpha, R2 = fit_power_law(
             np.array(binned_distances),
@@ -295,19 +291,6 @@ def compare_decay_rates(
     }
 
 
-# =============================================================================
-# Distance decay: full P(s) pipeline (integrated from g_6d_distance_decay.py)
-# =============================================================================
-# 与 compute_expected_cis_per_sample 区别:
-#   - 排除 chrM/chrY (默认)
-#   - 截断到 max_distance
-#   - 归一化: count.avg / total (sample 内总信号)
-#   - 重命名为 normalized_count / normalized_count_smoothed
-#   - 跨 region 平均 (groupby 'dist_bp').mean()
-#   - 幂律拟合 (限区间 fit_window) + 分段斜率
-# =============================================================================
-
-
 DEFAULT_SEGMENTS_MB: list = [(0.02, 0.2), (0.2, 1), (1, 5), (5, 20), (20, 50)]
 
 
@@ -343,7 +326,6 @@ def process_expected_cis_decay(
     """
     column = 'balanced.avg' if balance else 'count.avg'
     df = exp_df
-    # 排除指定染色体 (基于 region1 列)
     if excluded_chroms is not None:
         df = df[~df['region1'].isin(excluded_chroms)]
     valid = (df['dist'] > 0) & (df['dist_bp'] <= max_distance) & np.isfinite(df[column])
@@ -442,7 +424,7 @@ def compute_distance_decay_per_sample(
         分段拟合区间 (Mb). 默认 5 段.
     balance : bool
         True → cooltools 用 balance 权重 (clr_weight_name='weight'),
-        False → raw (clr_weight_name=None). 默认 False (与 g_6d 一致).
+        False 使用原始计数（clr_weight_name=None），这是默认设置。
     excluded_chroms : tuple, optional
         默认 ``('chrM', 'chrY')``, 传 None 不过滤.
 
@@ -476,7 +458,7 @@ def compute_distance_decay_per_sample(
         )
         data_dict[sample] = df
 
-        # 跨 region 平均 (同一 dist_bp 上 20 个常染色体 region 平均为 1 个点)
+        # Each region contributes equally at a given genomic distance.
         agg = df.groupby('dist_bp').agg({
             'normalized_count': 'mean',
             'normalized_count_smoothed': 'mean',
@@ -484,7 +466,6 @@ def compute_distance_decay_per_sample(
         }).reset_index().sort_values('dist_bp')
         agg_dict[sample] = agg
 
-        # 限区间幂律拟合 + 分段斜率 (normalized_count)
         alpha_dict[sample] = fit_decay_alpha_segments(
             agg['dist_bp'].values,
             agg['normalized_count'].values,

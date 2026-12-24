@@ -43,9 +43,7 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import eigh
 
-# =============================================================================
-# Cytoband / centromere
-# =============================================================================
+# Cytoband annotations
 
 CYTOBAND_FILENAME = "hg38.cytoBand.ideo.txt.gz"
 
@@ -79,7 +77,6 @@ def resolve_cytoband_path(
             )
         return path
 
-    # src/cfizz/analyze/compartment.py -> repo root is parents[3]
     repo_root = Path(__file__).resolve().parents[3]
     candidates.append(repo_root / "demo" / "data" / CYTOBAND_FILENAME)
     candidates.append(Path.cwd() / "demo" / "data" / CYTOBAND_FILENAME)
@@ -127,13 +124,10 @@ def calc_gc_cov(
     except ImportError:
         raise ImportError("bioframe required: pip install bioframe")
 
-    # Load genome FASTA
     hg_genome = bioframe.load_fasta(fasta_path)
 
-    # Calculate GC content
     gc_cov = bioframe.frac_gc(bins[['chrom', 'start', 'end']], hg_genome)
 
-    # Save if path provided
     if out_path:
         gc_cov.to_csv(out_path, index=False, sep='\t')
 
@@ -162,9 +156,7 @@ def get_view_df(clr) -> pd.DataFrame:
     })
 
 
-# =============================================================================
-# Centromere coordinates and arm-level view
-# =============================================================================
+# Centromeres and chromosome arms
 
 def _chrom_key(chrom: str) -> str:
     """Normalize ``chr1`` / ``1`` for cross-reference matching."""
@@ -336,9 +328,7 @@ def build_arm_view_df(
     return pd.DataFrame(rows)
 
 
-# =============================================================================
 # Eigenvector selection
-# =============================================================================
 
 def select_compartment_eigenvector(
     eigenvalues: pd.DataFrame,
@@ -404,7 +394,6 @@ def _select_components(eigenvalues, vectors, eig_select, n_eigs, diagnostics=Non
         if k == 0:
             continue
 
-        # 取出该 region 的 bin (按坐标区间)
         sel = (
             (out["chrom"] == row["chrom"])
             & (out["start"] >= int(row["start"]))
@@ -428,9 +417,7 @@ def _select_components(eigenvalues, vectors, eig_select, n_eigs, diagnostics=Non
     return values, out, diagnostics
 
 
-# =============================================================================
-# 质量体检 (QC)
-# =============================================================================
+# Compartment quality checks
 
 def _count_blocks(e: np.ndarray, starts: np.ndarray,
                   min_abs: float = 0.05) -> Tuple[int, int, float]:
@@ -566,7 +553,6 @@ def compartment_qc(
             "absE1_median": float(np.median(np.abs(e))),
         }
 
-        # GC 相关
         if gc_map is not None:
             gcv = gc_map.reindex(
                 pd.MultiIndex.from_arrays(
@@ -580,9 +566,7 @@ def compartment_qc(
         else:
             row["gc_corr"] = np.nan
 
-        # 臂内均一性 / 臂间对比度
-        # 仅当该 region 覆盖整条染色体时才有意义 —— 拆臂后每个 region 只有一条臂,
-        # 此时"臂内均一性"应当按 region 自身算 (即该 region 内的 A/B 混杂程度)。
+        # 只有整条染色体的区域才可以比较两条染色体臂。
         cen = centromere_positions.get(chrom)
         chrom_end = int(eigenvector_df.loc[eigenvector_df["chrom"] == chrom, "end"].max())
         spans_whole = (r_start == 0) and (r_end >= chrom_end)
@@ -620,9 +604,6 @@ def compartment_qc(
 
     return pd.DataFrame(rows)
 
-
-# =============================================================================
-# =============================================================================
 
 def compute_eigenvector_cooltools(
     clr,
@@ -690,10 +671,6 @@ def compute_eigenvector_cooltools(
     if return_diagnostics:
         return eigenvalues, eigenvector_df, diagnostics
     return eigenvalues, eigenvector_df
-
-# =============================================================================
-# Complete Process Functions
-# =============================================================================
 
 def process_compartment(
     mcool_path: str,
@@ -799,18 +776,15 @@ def process_compartment(
     print(f"  sample: {label}   resolution: {resolution}")
     print(f"  eig_select: {eig_select}   view: {view}")
 
-    # Open cooler (root .cool, .mcool resolution groups, explicit URIs)
     clr = open_cooler(mcool_path, resolution)
     from ._compartment_cache import load_exports, save_exports
     from ..io.cooler import source_identity
     source = source_identity(clr.filename)
     bins = clr.bins()[:]
 
-    # Calculate resolution string
     res_str = resolution_label(resolution)
     gc_cov_path = os.path.join(output_dir, f'gc_cov.{res_str}.tsv')
 
-    # Calculate or load GC content
     if phasing_track is not None:
         gc_cov = phasing_track
     elif fasta_path is None:
@@ -821,7 +795,6 @@ def process_compartment(
     else:
         gc_cov = cached_gc_track(bins, fasta_path, gc_cov_path, calc_gc_cov)
 
-    # Get analysis view
     if view_df is None:
         if view == "arm":
             view_df = build_arm_view_df(
@@ -899,8 +872,7 @@ def process_compartment(
     eigenvector_df['phasing_status'] = labels['region'].map(qc.set_index('name')['phasing_status']).to_numpy()
     eigenvector_df['assignment_reason'] = labels['reason'].to_numpy()
 
-    # Local phasing QC is always written. Upstream per-region checkerboard/arm
-    # QC is merged in as extra columns when requested.
+    # write_qc adds regional metrics to the mandatory phasing checks.
     if write_qc:
         try:
             centromeres = load_centromere_positions(cytoband_file)
@@ -929,9 +901,7 @@ def process_compartment(
     return eigenvector_df
 
 
-# =============================================================================
-# Original functions (kept for reference/backward compatibility)
-# =============================================================================
+# Legacy matrix-based API
 
 def compute_compartment(
     oe_matrix: np.ndarray,
@@ -950,11 +920,9 @@ def compute_compartment(
     # Replace NaN values with 1 (neutral O/E value)
     oe_matrix = np.nan_to_num(oe_matrix, nan=1.0)
 
-    # Ensure symmetric matrix
     if not np.allclose(oe_matrix, oe_matrix.T):
         oe_matrix = (oe_matrix + oe_matrix.T) / 2
 
-    # Calculate correlation matrix
     n = oe_matrix.shape[0]
     corr_matrix = np.ones((n, n))
 
@@ -963,19 +931,15 @@ def compute_compartment(
             if i != j:
                 corr_matrix[i, j] = oe_matrix[i, j] * oe_matrix[j, i]
 
-    # Replace diagonal with average of off-diagonal
     mask = ~np.eye(n, dtype=bool)
     valid_values = oe_matrix[mask]
     diag_value = np.nanmean(valid_values) if len(valid_values) > 0 else 1.0
     np.fill_diagonal(corr_matrix, diag_value)
 
-    # Handle any remaining NaN/Inf values
     corr_matrix = np.nan_to_num(corr_matrix, nan=1.0, posinf=1.0, neginf=-1.0)
 
-    # Eigenvalue decomposition
     eigenvalues, eigenvectors = eigh(corr_matrix)
 
-    # Sort by eigenvalue (descending)
     idx = np.argsort(eigenvalues)[::-1]
     eigenvalues = eigenvalues[idx]
     eigenvectors = eigenvectors[:, idx]
@@ -1076,9 +1040,6 @@ def calculate_compartment_strength(
     }
 
 
-# =============================================================================
-# =============================================================================
-
 def calculate_saddle_matrix(
     matrix: np.ndarray,
     track: pd.DataFrame,
@@ -1149,10 +1110,6 @@ def saddle_score(
     return calculate_saddle_matrix(matrix, track, n_bins, qrange)
 
 
-# =============================================================================
-# Complete Analysis Pipeline
-# =============================================================================
-
 def calculate_compartment_analysis(
     mcool_path: str,
     chrom: str,
@@ -1183,7 +1140,6 @@ def calculate_compartment_analysis(
     """
     from cfizz.analyze.oe import calculate_oe_matrix_cooltools
 
-    # Step 1: Calculate O/E matrix
     print(f"[calculate_compartment_analysis] Step 1: O/E calculation...")
     OE, _ = calculate_oe_matrix_cooltools(
         mcool_path=mcool_path,
@@ -1193,7 +1149,6 @@ def calculate_compartment_analysis(
         smooth=True
     )
 
-    # Step 2: Compute eigenvectors
     print(f"[calculate_compartment_analysis] Step 2: Eigenvector computation...")
     eig_df = process_compartment(
         mcool_path=mcool_path,
@@ -1207,10 +1162,8 @@ def calculate_compartment_analysis(
         **compartment_options,
     )
 
-    # Filter for our chromosome
     eig_df = eig_df[eig_df['chrom'] == chrom].copy()
 
-    # Step 3: Calculate saddle matrix
     print(f"[calculate_compartment_analysis] Step 3: Saddle matrix calculation...")
     saddle_matrix, _, _ = calculate_saddle_matrix(
         matrix=OE,
@@ -1218,7 +1171,6 @@ def calculate_compartment_analysis(
         n_bins=n_bins_saddle
     )
 
-    # Step 4: Calculate statistics
     E1 = eig_df['E1'].values
     E1_pos = eig_df['compartment'].eq('A-like').to_numpy()
     E1_neg = eig_df['compartment'].eq('B-like').to_numpy()
@@ -1250,10 +1202,7 @@ def calculate_compartment_analysis(
     return results
 
 
-# =============================================================================
-# Differential Analysis Functions (移植自 script/a_4_compartment_diff.py)
-# Source: a_4 L48, L143, L188, L240, L258, L271, L368
-# =============================================================================
+# Differential compartments
 
 import logging
 
@@ -1262,32 +1211,29 @@ import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
 import math
 
-# 配置字体和绘图参数 (a_4 L61-65)
 FONT_CONFIG = {
     'family': 'Arial',
     'weight': 'regular',
     'size': 5,
 }
 
-CM = 1 / 2.54  # cm转inch (a_4 L48)
+CM = 1 / 2.54  # cm to inches
 
-# 配色方案 (a_4 L69)
 COLOR_PALETTE = ['#264653', '#27736F', '#299D92', '#8AB17C', '#E8C56B', '#F2A361', '#E66F51']
 
-# Compartment状态颜色映射 (a_4 L72-77)
 COMPARTMENT_COLORS = {
     'Unassigned': '#999999',
-    'Stable_A': COLOR_PALETTE[0],   # 深青色 - A compartment稳定
-    'Stable_B': COLOR_PALETTE[1],   # 青色 - B compartment稳定
-    'A_to_B': COLOR_PALETTE[5],     # 橙色 - A转B
-    'B_to_A': COLOR_PALETTE[6],     # 红橙色 - B转A
+    'Stable_A': COLOR_PALETTE[0],
+    'Stable_B': COLOR_PALETTE[1],
+    'A_to_B': COLOR_PALETTE[5],
+    'B_to_A': COLOR_PALETTE[6],
 }
 
 # 兼容性别名 (旧代码用 COLORS_DICT)
 COLORS_DICT = COMPARTMENT_COLORS
 
 def max_to_top(max_value: float) -> float:
-    """计算绘图时的最大值上限 (a_4 L113-121)"""
+    """计算绘图坐标轴上限。"""
     all_weishu = len(str(int(max_value)))
     top_value = math.ceil(max_value / (10 ** (all_weishu - 1))) * (10 ** (all_weishu - 1))
     if top_value < max_value * 1.2:
@@ -1308,7 +1254,6 @@ def parse_comparison_func(comparison_str: str) -> Tuple[str, str]:
 def load_compartment_data(file_path: str, logger: logging.Logger) -> pd.DataFrame:
     """
     加载compartment数据文件。
-    Source: a_4 L143
 
     Parameters
     ----------
@@ -1320,15 +1265,7 @@ def load_compartment_data(file_path: str, logger: logging.Logger) -> pd.DataFram
     Returns
     -------
     pd.DataFrame
-        清理后的DataFrame，只包含 chrom, start, end, E1 列
-
-    行为特征 6 问:
-    1. 输入: TSV文件，列名可能有大小写差异
-    2. 输出: DataFrame [chrom, start, end, E1]
-    3. 跟5_1产物关系: 读eigenvector.{sample}.100k.tsv，不重算
-    4. 跟a_4算法关系: 完全一致，L143-185
-    5. 调谁: pd.read_csv, dropna
-    6. 错误处理: 列名映射，dropna处理
+        保留起止坐标有效、E1 有限的行，返回 chrom、start、end、E1 及可选的 compartment 列。
     """
     logger.info(f"正在读取文件: {file_path}")
 
@@ -1384,15 +1321,8 @@ def calculate_compartment_diff(
 ) -> pd.DataFrame:
     """
     计算两个样本间的E1差异，逐bin AB状态对比。
-    Source: a_4 L188
 
-    核心函数，内含 classify_compartment_change 内部函数。
-    分类4类: Stable_A / Stable_B / A_to_B / B_to_A
-
-    min_abs_e1 幅度门槛。
-        |E1| 很小的 bin (两个样本中任一方) 的符号翻转通常是噪声而非真实区室变化。
-        min_abs_e1 > 0 时, 这类 bin 归入 'Uncertain' 类, 不计入 A/B 翻转。
-        min_abs_e1 = 0.0 (默认) 时关闭该门槛。
+    按 chrom、start、end 匹配共有区间。任一样本未定向时，保留 E1 差值，状态记为 Unassigned。
 
     Parameters
     ----------
@@ -1405,20 +1335,12 @@ def calculate_compartment_diff(
     logger : logging.Logger
         日志记录器
     min_abs_e1 : float
-        幅度门槛; 0.0 = 关闭 (原版行为)
+        任一样本的 |E1| 低于此值时将该 bin 标为 Uncertain。默认值 0 关闭筛选。
 
     Returns
     -------
     pd.DataFrame
         差异数据，包含 E1_control, E1_{treatment_name}, compartment_change_{treatment_name}
-
-    行为特征 6 问:
-    1. 输入: 两个E1 DataFrame，通过chrom/start/end合并
-    2. 输出: 合并后的DataFrame，新增dE1和compartment_change列
-    3. 跟5_1产物关系: 读两个eigenvector.tsv，不重算
-    4. 跟a_4算法关系: 完全一致，L188-237 (min_abs_e1=0 时)
-    5. 调谁: pd.merge, numpy操作
-    6. 错误处理: 空DataFrame时返回空DataFrame
     """
     logger.info(f"\n计算 {treatment_name} 与 control 的差异...")
 
@@ -1499,7 +1421,6 @@ def save_plot_data(
 ) -> Path:
     """
     保存绘图专用数据文件。
-    Source: a_4 L240
 
     Parameters
     ----------
@@ -1536,7 +1457,6 @@ def save_plot_data(
 def load_plot_data(plot_data_file: Path, logger: logging.Logger) -> pd.DataFrame:
     """
     加载绘图专用数据文件。
-    Source: a_4 L258
 
     Parameters
     ----------
@@ -1563,7 +1483,7 @@ def load_plot_data(plot_data_file: Path, logger: logging.Logger) -> pd.DataFrame
 
 def plot_compartment_scatter(df: pd.DataFrame, treatment_name: str, comparison: str,
                              output_dir: Path, logger: logging.Logger) -> None:
-    """绘制compartment差异散点图（带边缘分布） (a_4 L271-359)"""
+    """绘制带边缘分布的区室差异散点图。"""
     logger.info(f"\n生成 {comparison} 散点图...")
 
     figure = plt.figure(figsize=(8 * CM, 6.4 * CM), dpi=600)
@@ -1661,7 +1581,6 @@ def merge_diff_regions(
 ) -> pd.DataFrame:
     """
     合并连续差异区域。
-    Source: a_8 L182-225 (注释说明)
 
     用于 A_to_B / B_to_A 找连续bin合并成region块。
 
@@ -1747,7 +1666,6 @@ def analyze_single_comparison(
 ):
     """
     分析单个比较组的Compartment差异。
-    Source: a_4 L368
 
     主流程函数，整合上面所有函数，支持 run_mode='all'/'compute'/'plot'。
 
@@ -1767,13 +1685,7 @@ def analyze_single_comparison(
         |E1| below this threshold (in either sample) is classified as
         ``Uncertain`` instead of an A/B switch. Default 0 disables the filter.
 
-    行为特征 6 问:
-    1. 输入: comparison字符串，E1文件路径
-    2. 输出: diff.tsv, plot_data.tsv, scatter图
-    3. 跟5_1产物关系: 读eigenvector.tsv，不重算
-    4. 跟a_4算法关系: 完全一致，L368-420
-    5. 调谁: load_compartment_data, calculate_compartment_diff等
-    6. 错误处理: 空数据时打印错误并返回
+    使用已有的 E1 文件生成差异表、绘图数据和散点图。
     """
     def setup_logger(output_path, comparison):
         """设置日志记录器"""

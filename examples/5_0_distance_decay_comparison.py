@@ -24,16 +24,11 @@ Example 5_0: Distance Decay (P(s)) 对比分析
 跑法 (在 cfizz/ 根目录):
   PYTHONPATH=src python examples/5_0_distance_decay_comparison.py
 
-设计哲学:
-  - 用 cfizz.viz.run_distance_decay 一站式 (4 个产物)
-  - 不引入额外分析, 不重复造 cooltools.expected_cis 包装
-  - P(s) = A × s^(-α)，分段 slope 为 −α，R² 在双对数空间计算
-  - 编号5_0 表示它在5_x 序列里靠前 (距离衰减 → 特征分析 的逻辑顺序)
+P(s) = A × s^(-α)。分段拟合的斜率为 −α，R² 在双对数空间计算。
 """
 
 import sys
 import os
-# 脚本位于 cfizz_v208620_updata/examples/<name>.py → 上 2 层到 cfizz_v208620_updata/, 再加 src/
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
 import time
@@ -42,26 +37,21 @@ import matplotlib
 matplotlib.use('Agg')
 
 
-# === Demo 数据 (与 5_3 一致) ===
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
-# 5_0 独立输出 (不与 5_1/5_2/5_3 共享目录)
 OUTPUT_DIR = os.path.join(OUTPUT_ROOT, "5_0_distance_decay_comparison")
 
-# === 双 sample (hiPSC demo) ===
 SAMPLES = {
-    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),  # 肿瘤
-    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),  # 正常
+    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),
+    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),
 }
 
-# === Distance decay 参数 (适合 demo 数据) ===
 RESOLUTION = 10_000           # 10kb
 MAX_DISTANCE = 50_000_000     # 50Mb (chr17 ~83Mb, 留 buffer)
 NPROC = 4
 FIT_WINDOW = (0.2e6, 5e6)    # demo 数据较短, 缩窗口
 
-# === 产物路径 (与 5_3 风格一致, 7_xxx 子目录) ===
 DECAY_DIR = f"{OUTPUT_DIR}/7_distance_decay"
 
 
@@ -83,7 +73,6 @@ def main():
     os.makedirs(DECAY_DIR, exist_ok=True)
     overall_start = time.time()
 
-    # 一站式调用 (cfizz.viz.run_distance_decay 是 cfizz.analyze.distance + cfizz.viz.distance_decay_plot 的端到端 wrapper)
     from cfizz.viz import run_distance_decay
 
     run_distance_decay(

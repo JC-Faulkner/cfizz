@@ -25,7 +25,6 @@ from .compartment import (
     build_arm_view_df,
     compartment_qc,
     load_centromere_positions,
-    # Diff analysis
     load_compartment_data,
     calculate_compartment_diff,
     plot_compartment_scatter,
@@ -36,7 +35,6 @@ from .tad import (
     identify_boundaries,
     call_tads,
     calculate_tad_statistics,
-    # Diff analysis
     calculate_boundary_context,
     generate_dual_direction_pairing,
     generate_final_classification,
@@ -47,7 +45,6 @@ from .loop import (
     call_loops_hiccups,
     calculate_loop_score,
     filter_loops_by_distance,
-    # Diff analysis
     load_loops_data,
     find_matching_loops,
     plot_loops_stacked_bar,
@@ -60,7 +57,6 @@ from .distance import (
     calculate_decay_rate,
     calculate_decay_profile,
     compare_decay_rates,
-    # Distance decay full pipeline (integrated from g_6d_distance_decay.py)
     process_expected_cis_decay,
     fit_decay_alpha_segments,
     compute_distance_decay_per_sample,

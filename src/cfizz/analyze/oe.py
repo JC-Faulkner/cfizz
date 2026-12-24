@@ -53,7 +53,6 @@ def compute_expected(M: np.ndarray) -> np.ndarray:
             avg = diagonal.mean()
             diagonal_averages[offset] = avg
     
-    # Fill the expected matrix
     for offset, avg in diagonal_averages.items():
         if offset >= 0:
             for i in range(n - offset):
@@ -108,13 +107,11 @@ def calculate_oe_matrix(
     """
     n, m = O.shape
 
-    # Compute expected if not provided
     if E is None:
         E = compute_expected(O)
 
     OE = np.full_like(O, np.nan, dtype=float)
 
-    # Calculate O/E ratio for each element
     for offset in range(-n + 1, n):
         mask = np.diag(E, offset) != 0
         diagonal_O = np.diag(O, offset)
@@ -131,26 +128,20 @@ def calculate_oe_matrix(
                         else:
                             OE[i, j] = O[i, j] / E[i, j]
 
-    # Fill diagonal
     np.fill_diagonal(OE, OE.diagonal())
 
     # Fill lower triangle (mirror upper triangle)
     lower_tri_mask = np.tril(np.ones_like(OE, dtype=bool), -1)
     OE[lower_tri_mask] = OE.T[lower_tri_mask]
 
-    # Mask the main diagonal and n_diag diagonals on each side as NaN
-    # (the diagonal itself is already in `lower_tri_mask` for off-diag,
-    # but we apply a wider band to suppress noisy values near the diagonal)
+    # Mask the band around the diagonal to suppress short-range artifacts.
     if mask_diagonal and n_diag > 0:
         for k in range(-n_diag, n_diag + 1):
             np.fill_diagonal(OE[:, k:] if k >= 0 else OE[:k, -k:], np.nan)
-        # The above np.fill_diagonal with slicing is fragile; use a clean approach:
-        # build a band mask via |i-j| <= n_diag
         i_idx, j_idx = np.ogrid[:n, :m]
         band_mask = np.abs(i_idx - j_idx) <= n_diag
         OE[band_mask] = np.nan
 
-    # Calculate statistics
     valid_oe = OE[~np.isnan(OE)]
     stats = {
         "n_elements": len(valid_oe),
@@ -255,8 +246,6 @@ def process_oe_normalization(
         basename = os.path.basename(mcool_path).split('.')[0]
         res_str = f"{resolution // 1000}k" if resolution < 1e6 else f"{resolution // int(1e6)}M"
         sample_prefix = f"{sample_name}." if sample_name else f"{basename}."
-        # 文件命名规则: {序}.{sample}.{resolution}.{chrom}.{type}.txt
-        # 数字前缀保留用户的层递检查习惯,统一分隔符便于排序
         prefix = f"{sample_prefix}{res_str}.{chrom}"
 
         observed_file = os.path.join(output_dir, f"1_1.{prefix}.observed.txt")
@@ -267,7 +256,6 @@ def process_oe_normalization(
             os.path.exists(observed_file) and
             os.path.exists(expected_file) and
             os.path.exists(oe_file)):
-            # Load cached results
             M = np.loadtxt(observed_file)
             E = np.loadtxt(expected_file)
             OE = np.loadtxt(oe_file)
@@ -275,17 +263,13 @@ def process_oe_normalization(
             _, stats = calculate_oe_matrix(M, E)
             return M, E, OE, stats
 
-    # Load contact matrix
     reader = CoolerReader(mcool_path, resolution=resolution)
     M, chrom_length = extract_contact_matrix(reader, chrom, balance=balance)
 
-    # Compute expected matrix
     E = compute_expected(M)
 
-    # Calculate O/E normalized matrix
     OE, stats = calculate_oe_matrix(M, E)
 
-    # Save results if output directory specified
     if output_dir:
         np.savetxt(observed_file, M, fmt='%.6f', delimiter='\t')
         np.savetxt(expected_file, E, fmt='%.6f', delimiter='\t')
@@ -401,7 +385,6 @@ def batch_load_oe(
     return matrices
 
 
-# Convenience function for quick O/E normalization
 def quick_oe(
     mcool_path: str,
     chrom: str,
@@ -498,9 +481,7 @@ def log2_and_mask(
     return result
 
 
-# =============================================================================
-# Cooltools-based O/E calculation
-# =============================================================================
+# Cooler-based O/E normalization
 
 def compute_expected_cooltools(
     mcool_path: str,
@@ -550,10 +531,8 @@ def compute_expected_cooltools(
     except ImportError:
         raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
     
-    # Open cooler file
     clr = open_cooler(mcool_path, resolution)
     
-    # Calculate expected using cooltools
     expected_df = cooltools.expected_cis(
         clr,
         view_df=None,
@@ -565,7 +544,6 @@ def compute_expected_cooltools(
         ignore_diags=ignore_diags
     )
     
-    # Filter for the specific chromosome (column name is 'region1' in cooltools)
     expected_df = expected_df[expected_df['region1'] == chrom]
     
     if len(expected_df) == 0:
@@ -575,7 +553,6 @@ def compute_expected_cooltools(
     lo, hi = clr.extent(chrom)
     n_bins = hi - lo
     
-    # Get expected curve (use balanced.avg if available, otherwise count.avg)
     column = 'balanced.avg' if balance else 'count.avg'
     if smooth:
         column += '.smoothed'
@@ -643,16 +620,13 @@ def calculate_oe_matrix_cooltools(
     except ImportError:
         raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
     
-    # Open cooler file
     clr = open_cooler(mcool_path, resolution)
     
-    # Get chromosome length and matrix
     O = clr.matrix(balance='weight' if balance else False).fetch(chrom)
     if view_df is None:
         view_df = pd.DataFrame({'chrom':[chrom], 'start':[0],
                                'end':[int(clr.chromsizes[chrom])], 'name':[chrom]})
     
-    # Calculate expected using cooltools
     expected_df = cooltools.expected_cis(
         clr,
         view_df=view_df,
@@ -665,7 +639,6 @@ def calculate_oe_matrix_cooltools(
         nproc=nproc
     )
     
-    # Filter for the specific chromosome (column name is 'region1' in cooltools)
     expected_df = expected_df[expected_df['region1'] == chrom]
     
     if expected_df.empty:
@@ -689,7 +662,6 @@ def calculate_oe_matrix_cooltools(
         np.divide(O[lo:hi],expected,out=OE[lo:hi],
                   where=np.isfinite(O[lo:hi]) & np.isfinite(expected) & (expected>0))
     
-    # Calculate statistics
     valid_oe = OE[np.isfinite(OE)]
     stats = {
         'n_elements': len(valid_oe),
@@ -917,7 +889,7 @@ def load_or_compute_oe_matrix(
         是否强制重新计算
     nproc : int, optional
         并行核数,默认 1。透传给 ``calculate_oe_matrix_cooltools`` →
-        ``cooltools.expected_cis`` 的并行参数。T-9.21-followup 增加。
+        传给 ``cooltools.expected_cis`` 的并行进程数。
         
     Returns
     -------
@@ -940,14 +912,13 @@ def load_or_compute_oe_matrix(
         if cached is not None:
             return cached
     
-    # 计算 O/E 矩阵
     print(f"🧮 计算 O/E 矩阵: {chrom} @ {resolution} bp")
     oe_matrix, stats = calculate_oe_matrix_cooltools(
         mcool_path=mcool_path,
         chrom=chrom,
         resolution=resolution,
         balance=balance,
-        nproc=nproc,  # T-9.21-followup: 透传 nproc
+        nproc=nproc,
     )
     
     if _oe_source(clr) != request['source']:

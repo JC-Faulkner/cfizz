@@ -4,38 +4,28 @@
 """
 Example 5_1: Primary Analysis Template - 计算 3 个特征
 
-一句话解决问题(在 cfizz/ 根目录):
+在 cfizz 根目录运行
   python examples/5_1_primary_analysis_template.py
 
 功能:
   1. Compartment (eigenvector + GC cov) - 100kb
   2. TAD (insulation + boundaries + tads) - 10kb + 3 windows
-  3. Loop (loops.txt BEDPE 6列) - 10kb
+  3. Loop — 10 kb，loops.txt 的前六列为 BEDPE 坐标。
 
 输入(相对路径):
   demo/data/hiPSC_nor_chr17.mcool   # chr17 demo mcool (10kb + 100kb)
   demo/data/hiPSC_var_chr17.mcool   # 同上
-  FASTA_PATH 用户需自己准备 (环境变量 CFIZZ_FASTA 或脚本内绝对路径)
-  ⚠️ 克隆 cfizz 后必须改成自己的 hg38.fa 路径 (3GB)
+  将 CFIZZ_FASTA 指向与样本匹配的 hg38 FASTA 文件。
 
 产物结构:
   demo/output/5_1_primary_analysis_template/1_computation/
     compartment/{hiPSC_nor, hiPSC_var}/  # eigenvector.{sample}.100k.tsv + gc_cov.100k.tsv + compartment_qc.{sample}.100k.tsv
     tad/{hiPSC_nor, hiPSC_var}/          # insulation + boundaries + tads
     loop/{hiPSC_nor, hiPSC_var}/         # loops.txt
-
-设计哲学:
-  - 只用 analyze 层，不走 viz 层
-  - 不导入 cfizz.io.paths (已放弃)
-  - 不导入 hicviz 任何模块
-  - 单进程顺序跑，简单够用
-  - demo mcool 只含 chr17,跑 eigenvector 时其他 chr 空 bin 自动跳过
 """
 
 import sys
 import os
-# 脚本位于 cfizz/examples/<name>.py → 把仓库的 src/ 加入 sys.path
-# 这样源码 checkout 不先 pip install 也能直接运行
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 from cfizz.io.paths import cooler_basename
@@ -43,37 +33,28 @@ from cfizz.io.paths import cooler_basename
 import time
 
 
-# === 数据(相对路径) ===
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
 OUTPUT_DIR = os.path.join(OUTPUT_ROOT, "5_1_primary_analysis_template")
 
-# FASTA: 优先读环境变量,否则改成自己的 hg38.fa 路径 (3GB)
 FASTA_PATH = os.environ.get("CFIZZ_FASTA", "/path/to/hg38.fa")
 
-# === 双 sample (hiPSC demo) ===
 SAMPLES = {
-    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),  # 肿瘤
-    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),  # 正常
+    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),
+    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),
 }
 
-# === 计算参数 ===
-# Compartment
-COMPARTMENT_RESOLUTIONS = [100_000]  # 只用 100kb
+COMPARTMENT_RESOLUTIONS = [100_000]
 
-# TAD
 TAD_RESOLUTION = 10_000
 TAD_WINDOWS = [50_000, 100_000, 500_000]
 
-# Loop
 LOOP_RESOLUTION = 10_000
 LOOP_PEAK_WIDTHS = [2]
 LOOP_WINDOW_WIDTHS = [5]
 NPROC = 26
 
-
-# === 核心函数 ===
 
 def compute_compartment_features(samples, output_dir, resolutions, fasta_path):
     """
@@ -105,7 +86,6 @@ def compute_compartment_features(samples, output_dir, resolutions, fasta_path):
                     sample_name=sample_name,
                 )
                 elapsed = time.time() - start
-                # 验证产物
                 res_str = resolution_label(resolution)
                 eig_path = os.path.join(
                     sample_outdir, f"eigenvector.{sample_name}.{res_str}.tsv"
@@ -166,7 +146,6 @@ def compute_tad_features(samples, output_dir, resolution, windows):
             elapsed = time.time() - start
 
             # 验证产物(7 个文件:1 insulation + 3 boundaries + 3 tads)
-            # process_tads 内部从 mcool 文件名推导 basename, demo mcool basename=hiPSC_var_chr17
             mcool_basename = cooler_basename(mcool_path)
             expected_files = [
                 f"1_0.{mcool_basename}.{resolution}.insulation.tsv",
@@ -240,8 +219,6 @@ def compute_loop_features(samples, output_dir, resolution, peak_widths, window_w
     return results
 
 
-# === 主函数 ===
-
 def main():
     print("=" * 70)
     print("Example 5_1: Primary Analysis Template - 计算 3 个特征")
@@ -258,7 +235,6 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     overall_start = time.time()
 
-    # Step 1: Compartment
     print("=" * 70)
     print("Step 1: Compartment 计算")
     print("=" * 70)
@@ -266,7 +242,6 @@ def main():
         SAMPLES, OUTPUT_DIR, COMPARTMENT_RESOLUTIONS, FASTA_PATH
     )
 
-    # Step 2: TAD
     print("\n" + "=" * 70)
     print("Step 2: TAD 计算")
     print("=" * 70)
@@ -274,7 +249,6 @@ def main():
         SAMPLES, OUTPUT_DIR, TAD_RESOLUTION, TAD_WINDOWS
     )
 
-    # Step 3: Loop
     print("\n" + "=" * 70)
     print("Step 3: Loop 计算")
     print("=" * 70)
@@ -282,7 +256,6 @@ def main():
         SAMPLES, OUTPUT_DIR, LOOP_RESOLUTION, LOOP_PEAK_WIDTHS, LOOP_WINDOW_WIDTHS
     )
 
-    # 总结
     total_elapsed = time.time() - overall_start
     print("\n" + "=" * 70)
     print("Summary")

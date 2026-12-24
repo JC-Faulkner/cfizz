@@ -14,13 +14,10 @@
 - 统计图
 
 样本:hiPSC_var(肿瘤),hiPSC_nor(正常)
-
-Source: T-6.1 differential compute
 """
 
 import sys
 import os
-# 脚本位于 cfizz/examples/diff/<name>.py → 上 4 层到 cfizz/
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
@@ -30,7 +27,6 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 
-# cfizz imports
 from cfizz.io.paths import resolution_label
 from cfizz.analyze.compartment import (
     load_compartment_data,
@@ -65,25 +61,15 @@ from cfizz.analyze.loop import (
     LOOP_COLORS,
 )
 
-# ============================================================================
-# 配置
-# ============================================================================
-
-# === demo 路径(相对路径) ===
-# 脚本位于 cfizz/examples/diff/<name>.py → 把仓库的 src/ 加入 sys.path
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 
-# 样本 mcool 路径配置 (analyze 不感知具体路径，由 example 脚本管理)
-# demo mcool: 50_1 → hiPSC_var (肿瘤), 50_2 → hiPSC_nor (正常)
 SAMPLES = {
-    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),  # 肿瘤
-    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),  # 正常
+    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),
+    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),
 }
 
 # 可选: 显示名称映射。默认 None = 走最原汁原味(sample ID)
-# 想要 2118465 风格就改成:
-#   SAMPLE_DISPLAY_NAMES = {"hiPSC_var": "2118465_T", "hiPSC_nor": "2118465_N"}
 SAMPLE_DISPLAY_NAMES = None
 
 
@@ -102,7 +88,6 @@ def get_display_name(sample: str) -> str:
 
 COMPARISONS = [("hiPSC_var", "hiPSC_nor")]  # (treatment, control) = (肿瘤, 正常)
 
-# 5_1 产物根目录 (相对路径 → demo/output/5_1_primary_analysis_template/1_computation)
 BASE_5_1 = Path(DEMO_DIR) / "output" / "5_1_primary_analysis_template" / "1_computation"
 
 # TAD 窗口配置 - WINDOW_MULTIPLES 映射到实际文件名
@@ -112,10 +97,6 @@ TAD_WINDOW_CONFIG = {
     10: ("100kb", "100kb"),
     5: ("50kb", "50kb"),
 }
-
-# ============================================================================
-# 路径推导函数
-# ============================================================================
 
 def get_compartment_path(sample: str, resolution: int = 100_000) -> Path:
     """获取 Compartment E1 文件路径"""
@@ -147,10 +128,6 @@ def get_loop_path(sample: str) -> Path:
     return BASE_5_1 / "loop" / sample / f"{basename}.10k.loops.txt"
 
 
-# ============================================================================
-# 日志配置
-# ============================================================================
-
 def setup_logging(output_dir: Path, comparison: str):
     """配置日志"""
     log_dir = output_dir / "logs"
@@ -178,10 +155,6 @@ def setup_logging(output_dir: Path, comparison: str):
     return logger
 
 
-# ============================================================================
-# Compartment 差异分析
-# ============================================================================
-
 def run_compartment_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
     """运行 Compartment 差异分析"""
     treatment_name = get_display_name(treatment)
@@ -191,7 +164,6 @@ def run_compartment_diff(treatment: str, control: str, comparison: str, output_d
     logger.info(f"1. Compartment 差异分析: {treatment_name} vs {control_name}")
     logger.info(f"{'='*60}")
 
-    # 路径
     control_e1_path = get_compartment_path(control)
     treatment_e1_path = get_compartment_path(treatment)
 
@@ -205,7 +177,6 @@ def run_compartment_diff(treatment: str, control: str, comparison: str, output_d
         logger.error(f"  ❌ 处理组文件不存在: {treatment_e1_path}")
         return False
 
-    # 调用 analyze_compartment_diff
     compartment_output = output_dir / comparison / "compartment"
     compartment_output.mkdir(parents=True, exist_ok=True)
 
@@ -220,10 +191,6 @@ def run_compartment_diff(treatment: str, control: str, comparison: str, output_d
     logger.info(f"  ✅ Compartment 差异分析完成")
     return True
 
-
-# ============================================================================
-# TAD 边界差异分析
-# ============================================================================
 
 def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
     """运行 TAD 边界差异分析"""
@@ -240,7 +207,6 @@ def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path
 
         logger.info(f"\n  窗口 {window_str} ({actual_window//1000}kb)...")
 
-        # 路径
         control_boundaries_path = get_tad_boundaries_path(control, window_mult)
         treatment_boundaries_path = get_tad_boundaries_path(treatment, window_mult)
 
@@ -251,7 +217,6 @@ def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path
             logger.warning(f"    ❌ 处理组文件不存在: {treatment_boundaries_path}")
             continue
 
-        # 调用 analyze_tad_diff
         tad_output = output_dir / comparison / "tad_boundary"
         tad_output.mkdir(parents=True, exist_ok=True)
 
@@ -271,10 +236,6 @@ def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path
     return True
 
 
-# ============================================================================
-# Loops 差异分析
-# ============================================================================
-
 def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
     """运行 Loops 差异分析"""
     treatment_name = get_display_name(treatment)
@@ -284,7 +245,6 @@ def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Pat
     logger.info(f"3. Loops 差异分析: {treatment_name} vs {control_name}")
     logger.info(f"{'='*60}")
 
-    # 路径
     control_loop_path = get_loop_path(control)
     treatment_loop_path = get_loop_path(treatment)
 
@@ -298,7 +258,6 @@ def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Pat
         logger.error(f"  ❌ 处理组文件不存在: {treatment_loop_path}")
         return False
 
-    # 调用 analyze_loop_diff
     loop_output = output_dir / comparison / "loops"
     loop_output.mkdir(parents=True, exist_ok=True)
 
@@ -314,10 +273,6 @@ def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Pat
     return True
 
 
-# ============================================================================
-# 主函数
-# ============================================================================
-
 def main():
     parser = argparse.ArgumentParser(description="差异分析(Compartment + TAD + Loops)")
     parser.add_argument('--output_dir', type=str, default=None,
@@ -326,7 +281,6 @@ def main():
                        help='运行模式: all=计算+绘图, compute=只计算, plot=只绘图')
     args = parser.parse_args()
 
-    # 默认输出路径(相对路径 → demo/output/...)
     if args.output_dir is None:
         output_dir = BASE_5_1.parent / "4_differential"
     else:
@@ -342,7 +296,6 @@ def main():
     print(f"比较组: {COMPARISONS}")
     print(f"{'='*70}")
 
-    # 对每个比较组运行分析
     for treatment, control in COMPARISONS:
         treatment_name = get_display_name(treatment)
         control_name = get_display_name(control)
@@ -350,26 +303,22 @@ def main():
 
         print(f"\n处理比较组: {comparison}")
 
-        # 设置日志
         logger = setup_logging(output_dir, comparison)
 
         logger.info(f"=" * 60)
         logger.info(f"开始差异分析: {comparison}")
         logger.info(f"=" * 60)
 
-        # 1. Compartment 差异
         try:
             run_compartment_diff(treatment, control, comparison, output_dir, logger)
         except Exception as e:
             logger.error(f"Compartment 差异分析失败: {e}")
 
-        # 2. TAD 边界差异
         try:
             run_tad_diff(treatment, control, comparison, output_dir, logger)
         except Exception as e:
             logger.error(f"TAD 边界差异分析失败: {e}")
 
-        # 3. Loops 差异
         try:
             run_loop_diff(treatment, control, comparison, output_dir, logger)
         except Exception as e:

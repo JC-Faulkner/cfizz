@@ -46,7 +46,7 @@ def calculate_chromosome_data(
         eig_df = pd.read_csv(eig_file, sep='\t', dtype={'chrom': str})
         return eig_df[eig_df['chrom'] == chrom].copy(), np.load(oe_file)
 
-    # load_only 模式：只读取，不计算
+    # Only load_only bypasses source and parameter validation.
     if load_only:
         if os.path.exists(eig_file) and os.path.exists(oe_file):
             print(f"\n[load_only] 加载已有计算结果: {output_dir}")
@@ -60,9 +60,6 @@ def calculate_chromosome_data(
             f"load_only 模式：文件不存在 - {eig_file} 或 {oe_file}"
         )
 
-    # Only load_only explicitly trusts precomputed files. A matching sample
-    # name alone does not identify a source, phasing track or component count.
-    # 计算 compartment
     print(f"\n开始计算 compartment...")
     eig_df = process_compartment(
         mcool_path=mcool_path,
@@ -74,7 +71,6 @@ def calculate_chromosome_data(
         force_recompute=force_recompute,
     )
     
-    # 计算 O/E 矩阵（带 npy 缓存）
     print(f"\n开始计算 O/E 矩阵...")
     from cfizz.analyze.oe import load_or_compute_oe_matrix
     oe_matrix, oe_metadata = load_or_compute_oe_matrix(
@@ -83,7 +79,7 @@ def calculate_chromosome_data(
         resolution=resolution,
         output_dir=output_dir,
         sample_name=sample_name,
-        balance=False,  # 默认使用原始矩阵
+        balance=False,
         force_recompute=force_recompute
     )
     
@@ -126,29 +122,24 @@ def plot_heatmap_with_e1(
         plot_size: 单个子图的基础尺寸（单位：cm）
         bar_height_ratio: 柱状图高度与热图高度的比例
     """
-    # 数据检查
     print("\n=== 数据检查信息 ===")
     print(f"O/E 矩阵形状: {oe_matrix.shape}")
     print(f"E1 数据框形状: {e1_df.shape}")
     
-    # 检查 E1 数据中的空值
     na_count = e1_df['E1'].isna().sum()
     if na_count > 0:
         print(f"警告：E1 数据中存在 {na_count} 个空值")
         print("空值保留为绘图空缺")
     
-    # 确保数据对齐
     if oe_matrix.shape != (len(e1_df), len(e1_df)):
         raise ValueError("O/E matrix and E1 track must share the same complete bin axis")
     
-    # 设置统一的绘图样式
     setup_plot_style()
     
     if cmap is None:
         cmap = LinearSegmentedColormap.from_list('custom_coolwarm', ['blue', 'white', 'red'])
         cmap = cmap.with_extremes(bad='#EEEEEE')
     
-    # 设置布局
     layout = calculate_heatmap_layout(
         n_plots=1,
         plot_size=plot_size,
@@ -157,10 +148,8 @@ def plot_heatmap_with_e1(
         margin_bottom=0.4
     )
     
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # 热图区域
     ax_heat = fig.add_axes([
         layout['margin_left_relative'],
         layout['margin_bottom_relative'] + layout['bar_height_relative'] + layout['gap_relative'],
@@ -168,19 +157,15 @@ def plot_heatmap_with_e1(
         layout['plot_height']
     ])
     
-    # 绘制热图
     masked_matrix = log2_and_mask(oe_matrix)
     norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
     sc = ax_heat.imshow(masked_matrix, cmap=cmap, aspect='auto', interpolation='none', norm=norm)
     
-    # 设置坐标轴
     xmin, xmax, ymin, ymax = setup_axes(ax_heat)
     
-    # 添加坐标标签
     if all(v is not None for v in [start, end, chrom]):
         add_coordinate_labels(ax_heat, xmin, xmax, ymin, ymax, start, end, chrom, fontsize=5)
     
-    # 添加颜色条
     setup_diff_colorbar(
         fig=fig,
         sc=sc,
@@ -197,7 +182,6 @@ def plot_heatmap_with_e1(
         label_fontsize=5
     )
     
-    # E1 柱状图
     ax_bar = fig.add_axes([
         layout['margin_left_relative'],
         0,
@@ -205,21 +189,16 @@ def plot_heatmap_with_e1(
         layout['bar_height_relative']
     ])
     
-    # 绘制 E1 柱状图
     x = np.arange(len(e1_df))
     colors = ['red' if v > 0 else 'blue' for v in e1_df['E1']]
     ax_bar.bar(x, e1_df['E1'], width=1.0, color=colors, edgecolor='none')
     
-    # 调整 x 轴范围
     ax_bar.set_xlim(-0.5, len(e1_df) - 0.5)
     
-    # 设置 E1 柱状图的坐标轴
     setup_axes(ax_bar)
     
-    # 添加柱状图坐标标签
     add_bar_coordinates(ax_bar, show_labels=True, fontsize=5, label="EV1")
     
-    # 保存图片
     save_figure(fig, output_prefix)
 
 
@@ -238,16 +217,12 @@ def plot_compartment(
     bar_height_ratio: float = 0.3
 ) -> Dict[str, Any]:
     """
-    生成 compartment 分析的可视化(纯可视化函数,读已计算产物)。
-    
-    宪法对齐: §3 P3.1 算/可视分离。**此函数 = 多 sample 一条龙 generate_multi_compartment 的特殊情况**(单 sample)。
-    **不调任何计算函数**(calculate_chromosome_data / process_compartment / load_or_compute_oe_matrix)。
-    只读预计算的 eigenvector.tsv + oe.npy,做区域过滤 + 拼图 + save。
+    读取预计算的 eigenvector.tsv 和 oe.npy，绘制单样本指定区间的区室图。
     
     Parameters
     ----------
     eig_tsv_path : str
-        预计算的 eigenvector.{sample}.{res}.tsv 路径(从 2_1_compartment_calculation 产物)
+        预计算的 eigenvector.{sample}.{res}.tsv 路径。
     oe_npy_path : str
         预计算的 {sample}_{chrom}_{res}.oe.npy 路径
     output_dir : str
@@ -282,7 +257,6 @@ def plot_compartment(
     if result['status'] != 'success':
         return {**result, 'chrom': chrom, 'resolution': resolution, 'output_file': None}
     start_pos, end_pos = result['extent']
-    # 实际生产文件名
     res_str = resolution_label(resolution)
     start_str = resolution_label(start_pos) if start_pos else "0k"
     end_str = resolution_label(end_pos)
@@ -309,10 +283,6 @@ def plot_compartment(
         'resolution': resolution
     }
 
-
-# =============================================================================
-# 以下是 cfizz 特有的接口，保持原有风格（返回 Figure）
-# =============================================================================
 
 def plot_eigenvector(
     eigenvector_data: pd.DataFrame,
@@ -364,7 +334,6 @@ def plot_eigenvector(
     """
     fig, ax = plt.subplots(figsize=figsize)
     
-    # 提取区域数据
     region_data = eigenvector_data[
         (eigenvector_data['chrom'] == chrom) &
         (eigenvector_data['start'] >= start) &
@@ -376,7 +345,6 @@ def plot_eigenvector(
     
     region_data[eig_column] = region_data[eig_column].fillna(0)
     
-    # 创建条形图
     x = np.arange(len(region_data))
     values = region_data[eig_column].values
     colors = np.where(values > 0, color_up, color_down)
@@ -397,30 +365,17 @@ def plot_eigenvector(
     return fig
 
 
-# =============================================================================
-# T-3.2/T-3.4 函数: slice_compartment_region / plot_multi_compartment / generate_multi_compartment
-# =============================================================================
-
 def slice_compartment_region(args):
     """
-    对单 sample 的计算结果做区域过滤 + O/E 切片(多 sample 并行友好的纯计算函数)。
-    
-    设计哲学(算/可视分离宪法 P3.1):
-      - 纯计算,无 plt/imshow/savefig
-      - **不调任何计算函数**(calculate_chromosome_data)
-      - **不调任何 hicviz 函数**
-      - 输入: 
-          - eig_tsv_path: 预计算的 eigenvector.{sample}.{res}.tsv 路径(从 calculate_chromosome_data 产物)
-          - oe_npy_path: 预计算的 {sample}_{chrom}_{res}.oe.npy 路径(从 calculate_chromosome_data 产物)
-      - 输出: 切片后的 region_eig_df + region_oe_matrix
-      - 附加: idx 用于多 sample 并行结果排序
-      - 附加: try/except 包装,单 sample 失败不挂整个并行批次
+    读取预计算的特征向量 TSV 和 O/E 矩阵，提取与目标区间相交的 bin。
+
+    返回区间数据和样本索引 idx，供并行处理后恢复顺序。单样本读取错误随结果返回。
     """
     # 兼容旧调用方式(10 个参数)
     if len(args) == 10:
         eig_tsv_path, oe_npy_path, sample_name, idx, chrom, resolution, start_pos, end_pos, output_dir, n_eigs = args
     else:
-        # 新 11 个参数(包含 force_recompute 但已废弃)
+        # Accept the deprecated force_recompute field without triggering a solve.
         eig_tsv_path, oe_npy_path, sample_name, idx, chrom, resolution, start_pos, end_pos, output_dir, n_eigs, _force_recompute_unused = args
     
     try:
@@ -482,12 +437,8 @@ def plot_multi_compartment(
     group_name: Optional[str] = None
 ) -> None:
     """
-    绘制多个样本的 compartment 可视化(O/E 热图 + E1 柱状图,水平拼接)。
-    
-    设计哲学: 单/多样本统一。接收 `results: List[Dict]`,每个 Dict 来自 slice_compartment_region。
-    **不调任何 hicviz 函数**,内部用本地 calculate_heatmap_layout / setup_diff_colorbar / save_figure。
+    将 slice_compartment_region 的结果按样本并排绘制为 O/E 热图和 E1 柱状图。
     """
-    # 设置布局(用本地 plot_style.calculate_heatmap_layout)
     n_samples = len(results)
     layout = calculate_heatmap_layout(
         n_plots=n_samples,
@@ -499,17 +450,13 @@ def plot_multi_compartment(
         n_rows=1
     )
     
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # 设置统一的绘图样式(本地 plot_style)
     setup_plot_style()
     
-    # 创建颜色映射
     cmap = LinearSegmentedColormap.from_list('custom_coolwarm', ['blue', 'white', 'red'])
     cmap = cmap.with_extremes(bad='#EEEEEE')
     
-    # 计算全局 E1 范围
     e1_max = None
     for result in results:
         if result['status'] == 'success':
@@ -521,7 +468,6 @@ def plot_multi_compartment(
     if e1_max is not None:
         e1_max = np.ceil(e1_max * 2) / 2
     
-    # 绘制所有样本的热图和 E1 柱状图
     sc = None
     for result in results:
         if result['status'] == 'success':
@@ -530,7 +476,6 @@ def plot_multi_compartment(
             
             col = idx
             
-            # 热图区域
             ax_heat = fig.add_axes([
                 layout['margin_left_relative'] + col * (layout['plot_width'] + layout['gap_relative']),
                 layout['margin_bottom_relative'] + layout['bar_height_relative'] + layout['gap_relative'],
@@ -538,23 +483,18 @@ def plot_multi_compartment(
                 layout['plot_height']
             ])
             
-            # 绘制热图
             masked_matrix = log2_and_mask(result['oe_matrix'])
             norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
             sc = ax_heat.imshow(masked_matrix, cmap=cmap, aspect='auto', interpolation='none', norm=norm)
             
-            # 设置坐标轴
             xmin, xmax, ymin, ymax = setup_axes(ax_heat)
             
-            # 只在第一个子图添加坐标标签
             if idx == 0 and all(v is not None for v in [start_pos, end_pos, chrom]):
                 add_coordinate_labels(ax_heat, xmin, xmax, ymin, ymax, start_pos, end_pos, chrom, fontsize=5)
             
-            # 添加样本名称
             ax_heat.text(0.5, 1.02, sample_name, 
                         transform=ax_heat.transAxes, ha='center', va='bottom', fontsize=5)
             
-            # E1 柱状图
             ax_bar = fig.add_axes([
                 layout['margin_left_relative'] + col * (layout['plot_width'] + layout['gap_relative']),
                 0,
@@ -562,7 +502,6 @@ def plot_multi_compartment(
                 layout['bar_height_relative']
             ])
             
-            # 绘制 E1 柱状图
             x = np.arange(len(result['eig_df']))
             colors = ['red' if v > 0 else 'blue' for v in result['eig_df']['E1']]
             ax_bar.bar(x, result['eig_df']['E1'], width=1.0, color=colors, edgecolor='none')
@@ -575,7 +514,6 @@ def plot_multi_compartment(
             
             add_bar_coordinates(ax_bar, show_labels=(idx==0), fontsize=5, label="EV1")
     
-    # 添加颜色条
     if sc is not None:
         setup_diff_colorbar(
             fig=fig,
@@ -593,7 +531,6 @@ def plot_multi_compartment(
             label_fontsize=5
         )
     
-    # 保存图片
     if group_name and group_name not in output_prefix:
         save_figure(fig, f"{output_prefix}_{group_name}")
     else:
@@ -618,11 +555,7 @@ def generate_multi_compartment(
     max_workers: int = 1
 ) -> Dict[str, Any]:
     """
-    生成多个样本的 compartment 可视化(纯可视化函数,读已计算产物)。
-    
-    宪法对齐: §3 P3.1 算/可视分离 + 单/多样本统一。
-    **不调任何计算函数**(calculate_chromosome_data / process_compartment)。
-    只读预计算的 eigenvector.tsv + oe.npy,做并行切片 + 拼图 + save。
+    并行读取各样本预计算的 eigenvector.tsv 和 oe.npy，绘制指定区间的区室图。
     
     Parameters
     ----------
@@ -664,21 +597,19 @@ def generate_multi_compartment(
     if not eig_tsv_paths or not (len(eig_tsv_paths) == len(oe_npy_paths) == len(sample_names)):
         raise ValueError("Provide one E1 track and O/E matrix per sample")
 
-    # 准备并行切片参数(只 IO + 切片,无需 ProcessPool)
     args = [
         (eig_tsv_paths[i], oe_npy_paths[i], sample_names[i], i, chrom, resolution,
          start_pos, end_pos, output_dir, n_eigs)
         for i in range(len(eig_tsv_paths))
     ]
     
-    # ThreadPoolExecutor(纯 IO + 切片,Thread 即可)
+    # Threads share the read-only slice inputs while waiting for disk I/O.
     if max_workers == 1:
         results = [slice_compartment_region(a) for a in args]
     else:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             results = list(executor.map(slice_compartment_region, args))
     
-    # 按 idx 排序
     results.sort(key=lambda x: x['idx'])
     extents = {r['extent'] for r in results if r['status'] == 'success'}
     if not extents:
@@ -687,14 +618,12 @@ def generate_multi_compartment(
         raise ValueError("Compartment plots require the same genomic interval across samples")
     start_pos, end_pos = extents.pop()
     
-    # 生成输出 prefix
     res_str = resolution_label(resolution)
     start_str = resolution_label(start_pos) if start_pos else "0k"
     end_str = resolution_label(end_pos)
     group_prefix = f"{group_name}_" if group_name else ""
     output_prefix = os.path.join(output_dir, f'{group_prefix}multi_compartment_{res_str}_{chrom}_{start_str}-{end_str}')
     
-    # 调 plot_multi_compartment(纯拼图 + save)
     plot_multi_compartment(
         results=results,
         output_prefix=output_prefix,

@@ -12,7 +12,6 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-# 配置matplotlib
 import matplotlib
 matplotlib.use('Agg')
 
@@ -57,7 +56,7 @@ class TrackConfig:
     max_value: Optional[float] = None
     labels: bool = True
     fontsize: int = 5
-    name: Optional[str] = None  # 自定义track名称
+    name: Optional[str] = None
 
     # GTF-specific parameters (following pyGenomeTracks design)
     gtf_style: str = 'flybase'  # 'flybase' | 'UCSC' | 'tssarrow' | 'exonarrows'
@@ -86,7 +85,6 @@ class SimpleTrack:
             track_type: track类型 ('bigwig', 'gtf', 'bed')
             **kwargs: 配置参数
         """
-        # 确保file_path是字符串
         self.file_path = str(file_path)
         self.track_type = track_type
         self.config = TrackConfig(
@@ -95,10 +93,8 @@ class SimpleTrack:
             **kwargs
         )
 
-        # 日志
         self.log = logging.getLogger(__name__)
 
-        # 打开文件
         if track_type == 'bigwig':
             self._open_bigwig()
             # 处理plot_type参数，支持 'line:0.5' 格式
@@ -121,23 +117,18 @@ class SimpleTrack:
         参考pyGenomeTracks的设计
         """
         if hasattr(self.config, 'plot_type') and isinstance(self.config.plot_type, str):
-            # 检查是否包含 ':' 分隔符
             if self.config.plot_type.find(":") > 0:
                 try:
                     plot_type, size_str = self.config.plot_type.split(":")
                     self.config.plot_type = plot_type
-                    # 尝试将size解析为float
                     size = float(size_str)
-                    # 根据plot_type设置对应的size
                     if plot_type == 'line':
                         self.config.line_width = size
                     elif plot_type == 'points':
-                        # 对于points，可以添加point_size参数（如果需要）
                         pass
                 except (ValueError, AttributeError) as e:
                     self.log.warning(f"Invalid plot_type format: {self.config.plot_type}. "
                                    f"Using default. Error: {e}")
-                    # 保持默认值
 
     def _read_intervals(self):
         """读取区间数据 (GTF/BED)"""
@@ -157,7 +148,6 @@ class SimpleTrack:
         """
         import gzip
 
-        # 第一步：读取所有特征
         raw_data = []
         open_func = gzip.open if self.file_path.endswith('.gz') else open
         mode = 'rt'
@@ -178,7 +168,6 @@ class SimpleTrack:
                 end = int(parts[4])
                 strand = parts[6]
 
-                # 解析attributes
                 attrs = {}
                 if len(parts) > 8:
                     attr_str = parts[8]
@@ -201,10 +190,8 @@ class SimpleTrack:
                     'attrs': attrs
                 })
 
-        # 第二步：按基因合并转录本（默认行为）
         genes = self._merge_transcripts(raw_data)
 
-        # 第三步：合并重叠外显子（默认行为）
         for gene in genes:
             if 'exons' in gene:
                 gene['exons'] = self._merge_overlapping_exons(gene['exons'])
@@ -216,10 +203,8 @@ class SimpleTrack:
         合并同一基因的所有转录本为一个基因
         参考 pyGenomeTracks readGtf.py 的实现
         """
-        # 按基因分组
         genes = {}
         for feature in data:
-            # 获取基因ID
             gene_id = feature['attrs'].get('gene_id', '')
             if not gene_id:
                 continue
@@ -239,7 +224,6 @@ class SimpleTrack:
                     'stop_codon': []
                 }
 
-            # 收集所有特征
             if feature['feature'] == 'exon':
                 genes[gene_id]['exons'].append({
                     'start': feature['start'],
@@ -278,17 +262,14 @@ class SimpleTrack:
                     'strand': feature['strand']
                 })
 
-        # 计算基因范围
         for gene_id, gene in genes.items():
             all_features = gene['exons'] + gene['cds'] + gene['utr_5'] + gene['utr_3']
             if all_features:
                 gene['start'] = min(f['start'] for f in all_features)
                 gene['end'] = max(f['end'] for f in all_features)
             else:
-                # 如果没有特征，跳过这个基因
                 continue
 
-        # 转换为列表
         result = [gene for gene in genes.values() if 'start' in gene]
         result.sort(key=lambda g: g['start'])
 
@@ -302,7 +283,6 @@ class SimpleTrack:
         if not exons:
             return []
 
-        # 按位置排序
         exons_sorted = sorted(exons, key=lambda e: e['start'])
 
         merged = []
@@ -310,10 +290,8 @@ class SimpleTrack:
 
         for exon in exons_sorted[1:]:
             if exon['start'] <= current['end']:
-                # 重叠，合并
                 current['end'] = max(current['end'], exon['end'])
             else:
-                # 不重叠，保存当前并开始新的
                 merged.append(current)
                 current = exon.copy()
 
@@ -373,7 +351,6 @@ class SimpleTrack:
 
     def _plot_bigwig(self, ax, region: GenomeRange):
         """绘制BigWig数据 - 借鉴NeoLoopFinder"""
-        # 读取数据
         try:
             scores_raw = self.bw.stats(
                 region.chrom,
@@ -387,7 +364,6 @@ class SimpleTrack:
             self.log.warning(f"Failed to read BigWig data: {e}")
             return
 
-        # 处理NaN和None值
         scores = np.nan_to_num(scores, nan=0.0)
 
         # X轴坐标 - 使用相对坐标（0-1范围）避免极大数值问题
@@ -399,7 +375,7 @@ class SimpleTrack:
                 x, scores,
                 color=self.config.color,
                 alpha=self.config.alpha,
-                edgecolor='none'  # fill模式默认无边框
+                edgecolor='none'
             )
         elif self.config.plot_type == 'line':
             ax.plot(
@@ -416,23 +392,16 @@ class SimpleTrack:
                 s=1
             )
 
-        # 设置坐标轴 - 使用相对坐标
         ax.set_xlim(0, 1)
 
-        # Y轴范围 - 需要同时设置min和max，或者其中一个 + 自动计算另一个
-        # 先获取当前ylim（如果有数据的话）
         current_ylim = ax.get_ylim()
 
-        # 如果用户指定了min_value和max_value，都设置
         if self.config.min_value is not None and self.config.max_value is not None:
             ax.set_ylim(self.config.min_value, self.config.max_value)
-        # 如果只指定了min_value，设置min，让max自动计算
         elif self.config.min_value is not None:
             ax.set_ylim(self.config.min_value, current_ylim[1])
-        # 如果只指定了max_value，设置max，让min自动计算
         elif self.config.max_value is not None:
             ax.set_ylim(current_ylim[0], self.config.max_value)
-        # 如果都没指定，让matplotlib自动计算
 
     def _plot_gtf(self, ax, region: GenomeRange):
         """绘制GTF基因 - 基于pyGenomeTracks flybase样式设计
@@ -440,7 +409,6 @@ class SimpleTrack:
         """
         from matplotlib.patches import Rectangle, Polygon
 
-        # 过滤在region内的基因
         genes_in_region = [
             g for g in self.interval_data
             if g['chrom'] == region.chrom and
@@ -451,101 +419,82 @@ class SimpleTrack:
         if not genes_in_region:
             return
 
-        # 计算Y轴位置（堆叠显示）
         y_pos = 0
         row_scale = 2.3  # pyGenomeTracks标准行间距
-        max_genes_per_row = 7  # 每行最多显示7个基因，超出后换行
+        max_genes_per_row = 7
 
         for idx, gene in enumerate(genes_in_region):
-            # 每7个基因后重置y_pos到0，实现多行循环显示
+            # 每组基因复用相同的纵坐标。
             if idx > 0 and idx % max_genes_per_row == 0:
                 y_pos = 0
             
-            # DEBUG: 打印基因和y_pos信息
             gene_name = self._get_preferred_gene_name(gene) if self.config.labels else f"gene_{idx}"
             print(f"  [DEBUG GTF] idx={idx}, gene={gene_name}, y_pos={y_pos:.2f}, row={idx // max_genes_per_row}")
             
-            # 将基因组坐标转换为相对坐标
             start_rel = (gene['start'] - region.start) / (region.end - region.start)
             end_rel = (gene['end'] - region.start) / (region.end - region.start)
 
-            # 基因高度 - 遵循pyGenomeTracks标准
             gene_height = 1.0
             half_height = gene_height / 2
 
-            # 1. 绘制基因骨架线（backbone）
             # 遵循pyGenomeTracks: color_backbone, linewidth, zorder=-1
             ax.plot([start_rel, end_rel], [y_pos + half_height, y_pos + half_height],
                     color=self.config.color_backbone,
                     linewidth=self.config.line_width,
                     zorder=-1)
 
-            # 2. 处理外显子和CDS
             # pyGenomeTracks使用_split_bed_to_blocks方法
             # 我们模拟这个过程，将exons分成coding和UTR区块
             blocks = self._split_gene_to_blocks(gene, region)
 
             if blocks:
-                # 根据strand决定箭头方向
+                # 负链反向排列，使箭头指向转录方向。
                 if gene['strand'] == '-':
-                    blocks = blocks[::-1]  # 反转顺序
+                    blocks = blocks[::-1]
 
-                # 绘制最后一个块（可能带箭头）- 箭头在转录方向末端
                 last_block = blocks.pop()
                 self._draw_block_with_arrow(ax, last_block, y_pos, gene_height,
                                           gene['strand'], region_length=1.0)
 
-                # 绘制剩余块（全部矩形）
                 for block in blocks:
                     self._draw_block_rectangle(ax, block, y_pos, gene_height)
 
-            # 3. 绘制基因标签 - 参考pyGenomeTracks，放在基因右侧
             if self.config.labels:
                 gene_name = self._get_preferred_gene_name(gene)
                 if gene_name:
-                    # 标签放在基因右侧，垂直居中
-                    # 参考pyGenomeTracks BedTrack.py:613-618的实现
                     ax.text(
-                        end_rel + 0.01,  # 基因结束位置右侧偏移（减小间距）
-                        y_pos + half_height,  # 垂直居中
+                        end_rel + 0.01,
+                        y_pos + half_height,
                         gene_name,
                         fontsize=self.config.fontsize,
                         va='center',
-                        ha='left',  # 左对齐
+                        ha='left',
                         fontstyle=self.config.fontstyle if hasattr(self.config, 'fontstyle') else 'normal'
                     )
 
-            y_pos += row_scale  # pyGenomeTracks标准行间距
+            y_pos += row_scale
 
         print(f"  [DEBUG GTF] Final y_pos={y_pos:.2f}, max_genes_per_row={max_genes_per_row}, ylim={-0.5} to {y_pos:.2f}")
 
-        # 设置坐标轴 - 使用相对坐标
-        # 动态设置ylim，适应实际基因数量（恢复旧版本逻辑）
         ax.set_xlim(0, 1)
-        # T-7.18: ylim 给最后一行 gene 留 row_scale + gene_height 空间
-        # 原代码 ax.set_ylim(-0.5, y_pos) 算错,导致 idx 5/6/12/13 这 4 个 gene body 被裁
-        # y_pos 循环结束 = 11.5;idx 6/13 画 body 在 y=[13.8, 14.8] 需要 ylim >= 14.8
-        # 公式: ylim 上限 = y_pos + row_scale + gene_height = 11.5 + 2.3 + 1.0 = 14.8
+        # 给最后一行基因留出完整的行距和高度。
         ax.set_ylim(-0.5, y_pos + row_scale + gene_height)
 
     def _split_gene_to_blocks(self, gene, region):
         """将基因分割成coding和UTR区块 - 参考pyGenomeTracks _split_bed_to_blocks"""
         blocks = []
 
-        # 获取所有exons
         if 'exons' in gene and gene['exons']:
             for exon in gene['exons']:
                 exon_start = (exon['start'] - region.start) / (region.end - region.start)
                 exon_end = (exon['end'] - region.start) / (region.end - region.start)
 
-                # 检查exon是否与区域重叠
                 if exon_end <= 0 or exon_start >= 1:
                     continue
 
                 exon_start = max(0, exon_start)
                 exon_end = min(1, exon_end)
 
-                # 检查是否有CDS信息
                 cds_in_exon = False
                 cds_start_in_exon = exon_start
                 cds_end_in_exon = exon_end
@@ -555,19 +504,16 @@ class SimpleTrack:
                         cds_start = (cds['start'] - region.start) / (region.end - region.start)
                         cds_end = (cds['end'] - region.start) / (region.end - region.start)
 
-                        # 检查CDS是否在exon范围内
                         if cds_start < exon_end and cds_end > exon_start:
                             cds_in_exon = True
                             # 分割exon为UTR和CDS部分
                             if cds_start > exon_start:
-                                # 前UTR
                                 blocks.append({
                                     'start': exon_start,
                                     'end': cds_start,
                                     'type': 'UTR',
                                     'color': self.config.color_utr
                                 })
-                            # CDS部分
                             blocks.append({
                                 'start': max(exon_start, cds_start),
                                 'end': min(exon_end, cds_end),
@@ -575,7 +521,6 @@ class SimpleTrack:
                                 'color': self.config.color
                             })
                             if cds_end < exon_end:
-                                # 后UTR
                                 blocks.append({
                                     'start': cds_end,
                                     'end': exon_end,
@@ -589,7 +534,6 @@ class SimpleTrack:
                     block_type = 'UTR'
                     color = self.config.color_utr
 
-                    # 检查是否是起始/终止密码子
                     if 'start_codon' in gene:
                         for codon in gene['start_codon']:
                             if codon['start'] >= exon['start'] and codon['end'] <= exon['end']:
@@ -617,13 +561,11 @@ class SimpleTrack:
         """绘制带箭头的区块 - 参考pyGenomeTracks draw_gene_with_introns_flybase_style"""
         from matplotlib.patches import Polygon
 
-        # 计算箭头大小 - 遵循pyGenomeTracks: arrowhead_fraction是相对于整个region的
         # 参考pyGenomeTracks: self.current_small_relative = self.properties['arrowhead_fraction'] * (end_region - start_region)
         arrowhead_length = self.config.arrowhead_fraction * region_length
         if self.config.arrowhead_included:
             arrowhead_length = min(arrowhead_length, (block['end'] - block['start']) / 2)
 
-        # 计算区块位置和大小
         if block['type'] == 'UTR':
             height = gene_height * self.config.height_utr
             y0 = y_pos + (gene_height - height) / 2
@@ -636,35 +578,28 @@ class SimpleTrack:
         # 绘制箭头 - 遵循BED约定
         if strand != '.':
             if strand == '+':
-                # 正向箭头 (+)
-                # 箭头从block['start']开始，到block['end'] + arrowhead_length结束
                 x0 = block['start']
                 x1 = block['end']
                 x2 = block['end'] + arrowhead_length
 
-                # 5个顶点：矩形主体 + 箭头
-                # 遵循pyGenomeTracks的顶点顺序
                 vertices = [
-                    (x0, y0),                # 左下
-                    (x0, y0 + height),      # 左上
-                    (x1, y0 + height),      # 右上
-                    (x2, y0 + height / 2),  # 箭头尖
-                    (x1, y0)                # 右下
+                    (x0, y0),
+                    (x0, y0 + height),
+                    (x1, y0 + height),
+                    (x2, y0 + height / 2),
+                    (x1, y0)
                 ]
             else:
-                # 反向箭头 (-)
-                # 箭头从block['start'] - arrowhead_length开始，到block['end']结束
                 x0 = block['start'] - arrowhead_length
                 x1 = block['start']
                 x2 = block['end']
 
-                # 5个顶点：箭头 + 矩形主体
                 vertices = [
-                    (x0, y0 + height / 2),  # 箭头尖
-                    (x1, y0 + height),      # 左上
-                    (x2, y0 + height),      # 右上
-                    (x2, y0),               # 右下
-                    (x1, y0)                # 左下
+                    (x0, y0 + height / 2),
+                    (x1, y0 + height),
+                    (x2, y0 + height),
+                    (x2, y0),
+                    (x1, y0)
                 ]
 
             polygon = Polygon(vertices, closed=True, fill=True,
@@ -678,7 +613,6 @@ class SimpleTrack:
         """绘制矩形区块 - 参考pyGenomeTracks"""
         from matplotlib.patches import Rectangle
 
-        # 计算区块位置和大小
         if block['type'] == 'UTR':
             height = gene_height * self.config.height_utr
             y0 = y_pos + (gene_height - height) / 2
@@ -686,7 +620,6 @@ class SimpleTrack:
             height = gene_height
             y0 = y_pos
 
-        # 绘制矩形
         rect = Rectangle(
             (block['start'], y0),
             block['end'] - block['start'],
@@ -701,15 +634,12 @@ class SimpleTrack:
     def _get_preferred_gene_name(self, gene):
         """获取首选的基因名 - 参考pyGenomeTracks prefered_name"""
         if self.config.prefered_name == 'transcript_name':
-            # 尝试获取转录本名
             if 'transcripts' in gene and gene['transcripts']:
                 transcript = gene['transcripts'][0]
                 if 'transcript_name' in transcript.get('attrs', {}):
                     return transcript['attrs']['transcript_name']
-            # 回退到基因名
             return gene.get('gene_name', gene.get('gene_id', ''))
         else:
-            # 使用基因名
             return gene.get('gene_name', gene.get('gene_id', ''))
 
     def _adjust_color(self, color: str, factor: float) -> str:
@@ -720,7 +650,6 @@ class SimpleTrack:
         import matplotlib.colors as mcolors
         try:
             rgb = mcolors.to_rgb(color)
-            # 将颜色调暗
             rgb_adjusted = tuple(factor * c for c in rgb)
             return mcolors.to_hex(rgb_adjusted)
         except:
@@ -730,7 +659,6 @@ class SimpleTrack:
         """绘制BED区间"""
         from matplotlib.patches import Rectangle
 
-        # 过滤在region内的区间
         intervals_in_region = [
             i for i in self.interval_data
             if i['chrom'] == region.chrom and
@@ -741,14 +669,11 @@ class SimpleTrack:
         if not intervals_in_region:
             return
 
-        # 计算Y轴位置
         y_pos = 0
         for interval in intervals_in_region:
-            # 将基因组坐标转换为相对坐标
             start_rel = (interval['start'] - region.start) / (region.end - region.start)
             end_rel = (interval['end'] - region.start) / (region.end - region.start)
 
-            # 绘制区间
             rect = Rectangle(
                 (start_rel, y_pos),
                 end_rel - start_rel,
@@ -760,7 +685,6 @@ class SimpleTrack:
             )
             ax.add_patch(rect)
 
-            # 区间标签 - 使用相对坐标
             if self.config.labels and interval['name']:
                 ax.text(
                     start_rel,
@@ -772,7 +696,6 @@ class SimpleTrack:
 
             y_pos += 2.5
 
-        # 设置坐标轴 - 使用相对坐标
         ax.set_xlim(0, 1)
         ax.set_ylim(-1, y_pos)
 
@@ -786,7 +709,7 @@ def calculate_track_layout(
     right_margin: float,
     track_heights: List[float],
     margin_top: float = 0.8,
-    margin_bottom: float = 1.2  # 增加默认底部边距以容纳x轴标签
+    margin_bottom: float = 1.2
 ) -> List[tuple]:
     """
     计算每个track的布局位置 - 独立布局函数
@@ -805,14 +728,11 @@ def calculate_track_layout(
     返回:
         List[tuple]: 每个track的布局信息 (x_left, y_bottom, x_width, y_height)
     """
-    # 计算X位置和宽度（相对于figure）
     x_left = left_margin / total_width_cm
     x_width = width / total_width_cm
 
-    # 计算每个track的Y位置和高度（从上往下排列）
     axes_layout = []
     for i in range(n_tracks):
-        # 从顶部开始计算Y位置
         # track 0在顶部，track 1在中间，track 2在底部
         y_bottom = (margin_top + sum(track_heights[:i])) / total_height_cm
         y_height = track_heights[i] / total_height_cm
@@ -851,38 +771,27 @@ def plot_bw_tracks(
         track_heights: 每个track的高度列表（cm），如果不指定则默认为每个1cm
         dpi: 图像分辨率（默认300 DPI）
     """
-    # 1. 用户友好的BigWig tracks顺序处理
-    # 用户输入的tracks顺序就是从上到下的视觉顺序
-    # 例如：用户输入[track1, track2] → track1在顶部，track2在底部
-    # 内部处理：将列表倒序，从下往上绘制
-    tracks = tracks[::-1]  # 倒序处理
+    # 按从下到上的顺序绘图，使第一条轨道位于顶部。
+    tracks = tracks[::-1]
 
-    # 2. 计算图片尺寸
-    # 高度 = 每个BigWig track高度 + 上下边距
     if track_heights is None:
-        track_heights = [1.0] * len(tracks)  # 默认每个BigWig track 1cm
+        track_heights = [1.0] * len(tracks)
     total_track_height = sum(track_heights)
     margin_top = 0.8
-    margin_bottom = 1.2  # 增加底部边距以容纳x轴标签
+    margin_bottom = 1.2
     total_height_cm = total_track_height + margin_top + margin_bottom
 
-    # 宽度 = 用户指定宽度 + 左侧留白 + 右侧留白
     if width is None:
-        width = 5.0  # 默认5 cm
+        width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    # 3. 设置matplotlib参数
-    # 使用Arial字体，5pt
     plt.rcParams['font.family'] = 'Arial'
     plt.rcParams['font.size'] = 5
 
-    # 3. 创建subplot
-    # 使用add_axes精确控制axes位置和大小，实现100%精确的尺寸控制
     # 注意：matplotlib的figsize参数是英寸，需要转换
-    cm_to_inch = 1 / 2.54  # 1英寸 = 2.54厘米
+    cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
 
-    # 计算每个axes的位置和大小（使用独立布局函数）
     axes_layout = calculate_track_layout(
         n_tracks=len(tracks),
         total_width_cm=total_width_cm,
@@ -897,139 +806,103 @@ def plot_bw_tracks(
 
     axes = []
     for layout in axes_layout:
-        # 使用add_axes精确控制axes位置和大小
         ax = fig.add_axes(layout)
         axes.append(ax)
 
-    # 4. 绘制每个track
     for track_idx, (track, ax) in enumerate(zip(tracks, axes)):
         track.plot(ax, region)
 
-        # 5. 为每个track添加标题（右侧，垂直居中）
-        # 获取标题文本（优先使用自定义name，否则使用文件名）
         if track.config.name:
             track_name = track.config.name
         else:
             track_name = track.config.file.split('/')[-1] if hasattr(track.config, 'file') else f'Track {track_idx + 1}'
 
-        # 使用ax.text手动设置标题位置在右侧，垂直居中
-        # 获取当前y轴范围用于垂直居中
         ylim = ax.get_ylim()
         y_center = (ylim[0] + ylim[1]) / 2
 
-        # 在tracks右侧添加标题（使用相对坐标）
         ax.text(
-            1.02,  # 右侧偏移
-            0.5,   # 垂直居中（相对于axes）
+            1.02,
+            0.5,
             track_name,
             fontsize=5,
-            ha='left',  # 左对齐
-            va='center',  # 垂直居中
-            transform=ax.transAxes  # 使用axes相对坐标
+            ha='left',
+            va='center',
+            transform=ax.transAxes
         )
 
-        # 6. 隐藏所有默认坐标轴
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)  # 隐藏底部边框
+        ax.spines['bottom'].set_visible(False)
 
-        # 7. Y轴处理：根据track类型区别对待
         track_config = track.config
 
-        # GTF tracks不应该有Y轴数值（它们显示基因结构，不是数值信号）
         if track.track_type == 'gtf':
-            # GTF tracks：完全隐藏Y轴
-            ax.spines['left'].set_visible(False)  # 隐藏左侧边框
-            ax.set_yticks([])  # 隐藏Y轴刻度
+            ax.spines['left'].set_visible(False)
+            ax.set_yticks([])
 
-            # 设置合适的Y轴范围（不显示数值，但要有合适的显示空间）
-            # GTF tracks的Y轴范围通常比较小，比如-0.3到1.5
             ax.set_ylim(-0.3, 1.5)
 
-            # 不添加手动Y轴标签（因为不需要数值）
         else:
-            # BigWig/Bed tracks：显示Y轴数值
-            ax.spines['left'].set_visible(True)  # 显示左侧边框（y轴刻度线）
+            ax.spines['left'].set_visible(True)
 
-            # 设置y轴范围（只显示最小值和最大值）
-            # 获取当前y轴范围
             ylim = ax.get_ylim()
             y_min, y_max = ylim
 
-            # 检查用户是否指定了自定义范围
             has_custom_range = track_config.min_value is not None or track_config.max_value is not None
 
-            # 使用用户指定的min/max，或保持当前范围
             new_min = track_config.min_value if track_config.min_value is not None else y_min
             new_max = track_config.max_value if track_config.max_value is not None else y_max
 
-            # 只有在用户没有指定范围的情况下，才扩展y轴为坐标标签留出空间
             if not has_custom_range:
-                # 智能扩展y轴范围，避免出现不必要的负值
                 y_range = y_max - y_min
                 y_padding = y_range * 0.2
 
-                # 只向上扩展最大值，除非最小值本身小于0
+                # 非负信号只在上方留白，保留零基线。
                 if y_min >= 0:
-                    # 最小值 >= 0，只向上扩展，避免负值
                     new_min = y_min
                     new_max = y_max + y_padding
                 else:
-                    # 最小值 < 0，上下都扩展
                     new_min = y_min - y_padding
                     new_max = y_max + y_padding
 
-            # 设置y轴范围
             ax.set_ylim(new_min, new_max)
 
-            # 设置y轴刻度 - 只显示最小值和最大值位置的刻度线
-            ax.set_yticks([new_min, new_max])  # 只在最小值和最大值位置显示刻度线
+            ax.set_yticks([new_min, new_max])
             ax.tick_params(axis='y', which='major', length=3, labelsize=5, left=True, labelleft=False)
-            # 隐藏默认刻度标签，使用手动黑色标签（带偏移量）
 
-            # 手动添加y轴标签（黑色）- 最小值向上移，最大值向下移
-            # 计算y轴偏移量（相对于y轴数据范围的百分比）
             y_range = new_max - new_min
-            y_offset = y_range * 0.2  # y轴偏移量：20%的数据范围
+            y_offset = y_range * 0.2
 
-            # 最小值标签 - 向上偏移（数值增大），但不超过最大值
             label_y_min = new_min + y_offset
             ax.text(
-                -0.05,  # 左侧偏移（相对于坐标轴的百分比）
+                -0.05,
                 label_y_min,
-                format_y_axis_value(new_min),  # 使用智能格式化函数
+                format_y_axis_value(new_min),
                 ha='right', va='center',
                 fontsize=5,
-                color='black',  # 黑色显示手动标签
+                color='black',
                 transform=ax.get_yaxis_transform()
             )
 
-            # 最大值标签 - 向下偏移（数值减小），但不低于最小值
             label_y_max = new_max - y_offset
             ax.text(
-                -0.05,  # 左侧偏移（相对于坐标轴的百分比）
+                -0.05,
                 label_y_max,
-                format_y_axis_value(new_max),  # 使用智能格式化函数
+                format_y_axis_value(new_max),
                 ha='right', va='center',
                 fontsize=5,
-                color='black',  # 黑色显示手动标签
+                color='black',
                 transform=ax.get_yaxis_transform()
             )
 
-        # 10. 先隐藏x轴刻度和标签（所有BigWig track都隐藏）
         ax.set_xticks([])
         ax.set_xlabel('')
 
-        # 11. 然后在最下方的BigWig track上添加坐标标签
         # 注意：由于tracks列表被倒序处理，track_idx=0对应最下方的track
         if track_idx == 0:
-            # 最下方的BigWig track：添加坐标标签
-            # 直接使用当前y轴范围（已经在上面设置好了）
             ylim = ax.get_ylim()
             ymin, ymax = ylim
 
-            # 添加坐标标签 - 借鉴add_coordinate_labels的设计
-            # x轴独立偏移量：5%（与y轴偏移量分开配置）
             add_coordinate_labels_for_tracks(
                 ax=ax,
                 xmin=0, xmax=1,
@@ -1038,24 +911,20 @@ def plot_bw_tracks(
                 end_pos=region.end,
                 chrom=region.chrom,
                 fontsize=5,
-                offset_ratio=0.2  # x轴独立偏移量：2%
+                offset_ratio=0.2
             )
 
     plt.subplots_adjust(hspace=0.2)
 
-    # 6. 保存
     if output:
-        # 获取输出路径的基名
         from pathlib import Path
         output_path = Path(output)
 
-        # 保存为PNG格式（高分辨率）
         png_path = output_path.with_suffix('.png')
         # 使用bbox_inches=None保持精确的尺寸控制
         plt.savefig(png_path, dpi=dpi, bbox_inches=None)
         print(f"✓ Saved PNG: {png_path}")
 
-        # 保存为SVG格式（矢量格式）
         svg_path = output_path.with_suffix('.svg')
         plt.savefig(svg_path, bbox_inches=None)
         print(f"✓ Saved SVG: {svg_path}")
@@ -1099,7 +968,6 @@ def plot_gtf_tracks(
     right_margin: float = 1.6,
     track_heights: Optional[List[float]] = None,
     dpi: int = 300,
-    # GTF专用参数（可选）
     gene_name_offset: Optional[float] = None,  # gene名字距离基因的距离 (相对于axes的偏移)
     gene_name_vertical: Optional[float] = None,  # gene名字垂直位置 (0-1, 0.5是中间)
     **kwargs
@@ -1125,30 +993,25 @@ def plot_gtf_tracks(
         gene_name_offset: gene名字距离基因的距离（相对于axes的x轴偏移，可选）
         gene_name_vertical: gene名字的垂直位置（0-1，可选）
     """
-    # 1. 用户友好的GTF tracks顺序处理
-    tracks = tracks[::-1]  # 倒序处理
+    tracks = tracks[::-1]
 
-    # 2. 计算图片尺寸
     if track_heights is None:
-        track_heights = [1.0] * len(tracks)  # 默认每个GTF track 1cm
+        track_heights = [1.0] * len(tracks)
     total_track_height = sum(track_heights)
     margin_top = 0.8
-    margin_bottom = 1.2  # 底部边距以容纳x轴标签
+    margin_bottom = 1.2
     total_height_cm = total_track_height + margin_top + margin_bottom
 
     if width is None:
-        width = 5.0  # 默认5 cm
+        width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    # 3. 设置matplotlib参数
     plt.rcParams['font.family'] = 'Arial'
     plt.rcParams['font.size'] = 5
 
-    # 4. 创建subplot
     cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
 
-    # 5. 计算每个axes的位置
     axes_layout = calculate_track_layout(
         n_tracks=len(tracks),
         total_width_cm=total_width_cm,
@@ -1166,39 +1029,29 @@ def plot_gtf_tracks(
         ax = fig.add_axes(layout)
         axes.append(ax)
 
-    # 6. 绘制每个GTF track
     for track_idx, (track, ax) in enumerate(zip(tracks, axes)):
-        # 绘制GTF
         track.plot(ax, region)
 
-        # 7. GTF特殊处理：
-
-        # 7.1 添加网格（基于demo_gtf_simple.py）
         ax.grid(True, axis='x', alpha=0.2)
 
-        # 7.2 隐藏Y轴（基因结构是分类特征）
         ax.spines['left'].set_visible(False)
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
         ax.spines['bottom'].set_visible(False)
         ax.set_yticks([])
 
-        # 7.3 设置合适的坐标轴范围
         ax.set_xlim(0, 1)
         ax.set_ylim(-0.3, 1.5)
 
-        # 7.4 可选显示gene name（如果用户提供了偏移量参数）
         if gene_name_offset is not None or gene_name_vertical is not None:
-            # 用户想要显示gene name，使用track的name属性
             track_name = track.config.name if track.config.name else None
             if track_name:
-                # 设置默认值
                 offset = gene_name_offset if gene_name_offset is not None else 1.02
                 vertical = gene_name_vertical if gene_name_vertical is not None else 0.5
 
                 ax.text(
-                    offset,  # 横向偏移
-                    vertical,  # 垂直位置
+                    offset,
+                    vertical,
                     track_name,
                     fontsize=5,
                     ha='left',
@@ -1206,11 +1059,9 @@ def plot_gtf_tracks(
                     transform=ax.transAxes
                 )
 
-        # 8. 隐藏x轴刻度和标签
         ax.set_xticks([])
         ax.set_xlabel('')
 
-    # 9. 在最下方的track上添加坐标标签（基于demo_gtf_simple.py）
     # 注意：由于tracks列表被倒序处理，track_idx=0对应最下方的track
     bottom_ax = axes[0]
     ylim = bottom_ax.get_ylim()
@@ -1227,17 +1078,14 @@ def plot_gtf_tracks(
         offset_ratio=0.2
     )
 
-    # 10. 保存图像
     if output:
         output_path = Path(output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # 保存为PNG格式
         png_path = output_path.with_suffix('.png')
         plt.savefig(png_path, dpi=dpi, bbox_inches=None)
         print(f"✓ Saved PNG: {png_path}")
 
-        # 保存为SVG格式（矢量格式）
         svg_path = output_path.with_suffix('.svg')
         plt.savefig(svg_path, bbox_inches=None)
         print(f"✓ Saved SVG: {svg_path}")
@@ -1276,30 +1124,25 @@ def plot_bed_tracks(
         track_heights: 每个track的高度列表（cm），如果不指定则默认为每个1cm
         dpi: 图像分辨率（默认300 DPI）
     """
-    # 1. 用户友好的BED tracks顺序处理
-    tracks = tracks[::-1]  # 倒序处理
+    tracks = tracks[::-1]
 
-    # 2. 计算图片尺寸
     if track_heights is None:
-        track_heights = [1.0] * len(tracks)  # 默认每个BED track 1cm
+        track_heights = [1.0] * len(tracks)
     total_track_height = sum(track_heights)
     margin_top = 0.8
-    margin_bottom = 1.2  # 底部边距以容纳x轴标签
+    margin_bottom = 1.2
     total_height_cm = total_track_height + margin_top + margin_bottom
 
     if width is None:
-        width = 5.0  # 默认5 cm
+        width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    # 3. 设置matplotlib参数
     plt.rcParams['font.family'] = 'Arial'
     plt.rcParams['font.size'] = 5
 
-    # 4. 创建subplot
     cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
 
-    # 5. 计算每个axes的位置
     axes_layout = calculate_track_layout(
         n_tracks=len(tracks),
         total_width_cm=total_width_cm,
@@ -1317,28 +1160,20 @@ def plot_bed_tracks(
         ax = fig.add_axes(layout)
         axes.append(ax)
 
-    # 6. 绘制每个BED track
     for track_idx, (track, ax) in enumerate(zip(tracks, axes)):
-        # 绘制BED
         track.plot(ax, region)
 
-        # 7. BED特殊处理：
-
-        # 7.1 添加网格
         ax.grid(True, axis='x', alpha=0.2)
 
-        # 7.2 隐藏Y轴（区间是分类特征）
         ax.spines['left'].set_visible(False)
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
         ax.spines['bottom'].set_visible(False)
         ax.set_yticks([])
 
-        # 7.3 设置合适的坐标轴范围（与GTF类似）
         ax.set_xlim(0, 1)
         ax.set_ylim(-0.3, 1.5)
 
-        # 7.4 添加标题（右侧，垂直居中）
         if track.config.name:
             track_name = track.config.name
         else:
@@ -1348,8 +1183,8 @@ def plot_bed_tracks(
         y_center = (ylim[0] + ylim[1]) / 2
 
         ax.text(
-            1.02,  # 右侧偏移
-            0.5,   # 垂直居中（相对于axes）
+            1.02,
+            0.5,
             track_name,
             fontsize=5,
             ha='left',
@@ -1357,11 +1192,9 @@ def plot_bed_tracks(
             transform=ax.transAxes
         )
 
-        # 7.5 隐藏x轴刻度和标签
         ax.set_xticks([])
         ax.set_xlabel('')
 
-    # 8. 在最下方的track上添加坐标标签
     # 注意：由于tracks列表被倒序处理，track_idx=0对应最下方的track
     bottom_ax = axes[0]
     ylim = bottom_ax.get_ylim()
@@ -1378,17 +1211,14 @@ def plot_bed_tracks(
         offset_ratio=0.2
     )
 
-    # 9. 保存图像
     if output:
         output_path = Path(output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # 保存为PNG格式
         png_path = output_path.with_suffix('.png')
         plt.savefig(png_path, dpi=dpi, bbox_inches=None)
         print(f"✓ Saved PNG: {png_path}")
 
-        # 保存为SVG格式（矢量格式）
         svg_path = output_path.with_suffix('.svg')
         plt.savefig(svg_path, bbox_inches=None)
         print(f"✓ Saved SVG: {svg_path}")
@@ -1432,19 +1262,14 @@ def plot_mixed_tracks(
     返回:
         无，直接保存图像或显示
     """
-    # 1. 用户友好的混合tracks顺序处理
-    # 用户输入的tracks顺序就是从上到下的视觉顺序
-    # 例如：用户输入[track1, track2, track3] → track1在顶部，track3在底部
-    # 内部处理：将列表倒序，从下往上绘制
-    tracks = tracks[::-1]  # 倒序处理
-    # 同时倒序track_heights，确保高度与tracks同步
+    tracks = tracks[::-1]
+    # 轨道高度与轨道顺序一起反转。
     if track_heights is not None:
-        track_heights = track_heights[::-1]  # 同步倒序
+        track_heights = track_heights[::-1]
 
     # 注意：所有参数（min_value, max_value等）已经在_build_tracks_params_matrix中
     # 设置到track.config中，会随着tracks的倒序而自动同步，无需额外处理
 
-    # 2. 设置默认参数 - 与plot_bw_tracks保持一致
     if width is None:
         width = 5.0
 
@@ -1455,23 +1280,17 @@ def plot_mixed_tracks(
 
     total_track_height = sum(track_heights)
     margin_top = 0.8
-    margin_bottom = 1.2  # 增加底部边距以容纳x轴标签
+    margin_bottom = 1.2
     total_height_cm = total_track_height + margin_top + margin_bottom
 
-    # 宽度 = 用户指定宽度 + 左侧留白 + 右侧留白
     total_width_cm = width + left_margin + right_margin
 
-    # 2. 设置matplotlib参数 - 与plot_bw_tracks保持一致
-    # 使用Arial字体，5pt
     plt.rcParams['font.family'] = 'Arial'
     plt.rcParams['font.size'] = 5
 
-    # 3. 创建subplot - 使用精确布局方法
-    # 使用add_axes精确控制axes位置和大小，实现100%精确的尺寸控制
-    cm_to_inch = 1 / 2.54  # 1英寸 = 2.54厘米
+    cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
 
-    # 计算每个axes的位置和大小（使用独立布局函数）
     axes_layout = calculate_track_layout(
         n_tracks=len(tracks),
         total_width_cm=total_width_cm,
@@ -1486,30 +1305,25 @@ def plot_mixed_tracks(
 
     axes = []
     for layout in axes_layout:
-        # 使用add_axes精确控制axes位置和大小
         ax = fig.add_axes(layout)
         axes.append(ax)
 
-    # 4. 绘制每个track - 与专用绘制函数保持一致
     for track_idx, (track, ax) in enumerate(zip(tracks, axes)):
-        # 4.1 绘制track
         track.plot(ax, region)
 
-        # 4.2 添加track标题（右侧，垂直居中）
         # 只有在用户明确提供了name（非None）时才显示标题
         if track.config.name is not None:
             track_name = track.config.name
         else:
-            track_name = None  # 不显示标题
+            track_name = None
 
         ylim = ax.get_ylim()
         y_center = (ylim[0] + ylim[1]) / 2
 
-        # 只有在有track_name时才添加标题
         if track_name is not None:
             ax.text(
-                1.02,  # 右侧偏移
-                0.5,   # 垂直居中（相对于axes）
+                1.02,
+                0.5,
                 track_name,
                 fontsize=5,
                 ha='left',
@@ -1517,123 +1331,93 @@ def plot_mixed_tracks(
                 transform=ax.transAxes
             )
 
-        # 4.3 根据track类型处理坐标轴
         track_type = track.config.type
 
-        # 隐藏所有默认坐标轴
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
         ax.spines['bottom'].set_visible(False)
 
-        # Y轴处理：根据track类型区别对待
         if track_type == 'bigwig':
-            # BigWig tracks：显示Y轴数值
-            ax.spines['left'].set_visible(True)  # 显示左侧边框（y轴刻度线）
+            ax.spines['left'].set_visible(True)
 
-            # 添加Y轴网格
             ax.grid(True, axis='y', alpha=0.2)
 
-            # 设置y轴范围（只显示最小值和最大值）
-            # 获取当前y轴范围
             ylim = ax.get_ylim()
             y_min, y_max = ylim
 
-            # 检查用户是否指定了自定义范围
             has_custom_range = track.config.min_value is not None or track.config.max_value is not None
 
-            # 使用用户指定的min/max，或保持当前范围
             new_min = track.config.min_value if track.config.min_value is not None else y_min
             new_max = track.config.max_value if track.config.max_value is not None else y_max
 
-            # 只有在用户没有指定范围的情况下，才扩展y轴为坐标标签留出空间
             if not has_custom_range:
-                # 智能扩展y轴范围，避免出现不必要的负值
                 y_range = y_max - y_min
                 y_padding = y_range * 0.2
 
-                # 只向上扩展最大值，除非最小值本身小于0
+                # 非负信号只在上方留白，保留零基线。
                 if y_min >= 0:
-                    # 最小值 >= 0，只向上扩展，避免负值
                     new_min = y_min
                     new_max = y_max + y_padding
                 else:
-                    # 最小值 < 0，上下都扩展
                     new_min = y_min - y_padding
                     new_max = y_max + y_padding
 
-            # 设置y轴范围
             ax.set_ylim(new_min, new_max)
 
-            # 设置y轴刻度 - 只显示最小值和最大值位置的刻度线
-            ax.set_yticks([new_min, new_max])  # 只在最小值和最大值位置显示刻度线
+            ax.set_yticks([new_min, new_max])
             ax.tick_params(axis='y', which='major', length=3, labelsize=5, left=True, labelleft=False)
-            # 隐藏默认刻度标签，使用手动黑色标签（带偏移量）
 
-            # 手动添加y轴标签（黑色）- 最小值向上移，最大值向下移
-            # 计算y轴偏移量（相对于y轴数据范围的百分比）
             y_range = new_max - new_min
-            y_offset = y_range * 0.2  # y轴偏移量：20%的数据范围
+            y_offset = y_range * 0.2
 
-            # 最小值标签 - 向上偏移（数值增大），但不超过最大值
             label_y_min = new_min + y_offset
             ax.text(
-                -0.05,  # 左侧偏移（相对于坐标轴的百分比）
+                -0.05,
                 label_y_min,
-                format_y_axis_value(new_min),  # 使用智能格式化函数
+                format_y_axis_value(new_min),
                 ha='right', va='center',
                 fontsize=5,
-                color='black',  # 黑色显示手动标签
+                color='black',
                 transform=ax.get_yaxis_transform()
             )
 
-            # 最大值标签 - 向下偏移（数值减小），但不低于最小值
             label_y_max = new_max - y_offset
             ax.text(
-                -0.05,  # 左侧偏移（相对于坐标轴的百分比）
+                -0.05,
                 label_y_max,
-                format_y_axis_value(new_max),  # 使用智能格式化函数
+                format_y_axis_value(new_max),
                 ha='right', va='center',
                 fontsize=5,
-                color='black',  # 黑色显示手动标签
+                color='black',
                 transform=ax.get_yaxis_transform()
             )
 
         elif track_type == 'gtf':
-            # GTF tracks：不显示Y轴数值（它们显示基因结构，不是数值信号）
-            ax.spines['left'].set_visible(False)  # 隐藏左侧边框
-            ax.set_yticks([])  # 隐藏Y轴刻度
+            ax.spines['left'].set_visible(False)
+            ax.set_yticks([])
 
-            # 获取当前ylim（由_plot_gtf设置）- 不要覆盖！
-            # GTF tracks使用_plot_gtf中设置的ylim，支持多行循环显示
+            # 保留 _plot_gtf 按基因行数设置的范围。
             current_ylim = ax.get_ylim()
-            # 如果ylim是默认的小范围（-0.3到1.5），则扩展以适应多行显示
             if current_ylim[1] <= 2.0:
-                # _plot_gtf已经设置了ylim，保持不变
                 pass
             
-            # 添加X轴网格
             ax.grid(True, axis='x', alpha=0.2)
 
         elif track_type == 'bed':
-            # BED tracks：不显示Y轴数值（它们显示区间，不是数值信号）
-            ax.spines['left'].set_visible(False)  # 隐藏左侧边框
-            ax.set_yticks([])  # 隐藏Y轴刻度
+            ax.spines['left'].set_visible(False)
+            ax.set_yticks([])
 
-            # 设置合适的Y轴范围（不显示数值，但要有合适的显示空间）
             ax.set_ylim(-0.3, 1.5)
 
-            # 添加X轴网格
             ax.grid(True, axis='x', alpha=0.2)
 
         else:
             raise ValueError(f"Unsupported track type: {track_type}")
 
-        # 4.4 设置X轴范围和隐藏刻度
         ax.set_xlim(0, 1)
         ax.set_xticks([])
         ax.set_xlabel('')
 
-    # 5. 在最下方的track上添加坐标标签 - 与专用绘制函数保持一致
     # 注意：由于tracks列表被倒序处理，track_idx=0对应最下方的track
     bottom_ax = axes[0]
     ylim = bottom_ax.get_ylim()
@@ -1650,19 +1434,15 @@ def plot_mixed_tracks(
         offset_ratio=0.2
     )
 
-    # 6. 保存图像 - 与专用绘制函数保持一致
     if output:
-        # 获取输出路径的基名
         from pathlib import Path
         output_path = Path(output)
 
-        # 保存为PNG格式（高分辨率）
         png_path = output_path.with_suffix('.png')
         # 使用bbox_inches=None保持精确的尺寸控制
         plt.savefig(png_path, dpi=dpi, bbox_inches=None)
         print(f"✓ Saved PNG: {png_path}")
 
-        # 保存为SVG格式（矢量格式）
         svg_path = output_path.with_suffix('.svg')
         plt.savefig(svg_path, bbox_inches=None)
         print(f"✓ Saved SVG: {svg_path}")
@@ -1682,21 +1462,15 @@ def format_y_axis_value(value: float) -> str:
     返回:
         str: 格式化后的字符串
     """
-    # 获取数值的绝对值
     abs_value = abs(value)
 
-    # 判断是否应该显示小数
     if abs_value >= 1000:
-        # 大于等于1000，显示整数
         return f'{value:.0f}'
     elif abs_value >= 100:
-        # 100-1000之间，保留一位小数
         return f'{value:.1f}'
     elif abs_value >= 10:
-        # 10-100之间，保留两位小数
         return f'{value:.2f}'
     else:
-        # 小于10，保留三位小数
         return f'{value:.3f}'
 
 
@@ -1730,12 +1504,10 @@ def create_track(file_path: str, track_type: Optional[str] = None, **kwargs) -> 
     返回:
         SimpleTrack对象
     """
-    # 1. 自动检测类型（如果未提供）
     if track_type is None:
-        file_path_str = str(file_path)  # 确保是字符串
+        file_path_str = str(file_path)
         ext = Path(file_path_str).suffix.lower()
 
-        # 支持多种文件扩展名
         if ext in ['.bw', '.bigwig']:
             track_type = 'bigwig'
         elif ext in ['.gtf', '.gtf.gz']:
@@ -1743,15 +1515,12 @@ def create_track(file_path: str, track_type: Optional[str] = None, **kwargs) -> 
         elif ext in ['.bed', '.bed.gz']:
             track_type = 'bed'
         else:
-            # 如果无法自动检测，尝试根据文件内容判断
-            # 或者使用默认值
             raise ValueError(
                 f"无法自动检测文件类型: {file_path}\n"
                 f"请在字典中明确指定 'type': 'bigwig'/'gtf'/'bed'\n"
                 f"支持的扩展名: .bw, .bigwig, .gtf, .gtf.gz, .bed, .bed.gz"
             )
 
-    # 2. 创建track
     return SimpleTrack(file_path, track_type, **kwargs)
 
 
@@ -1772,50 +1541,39 @@ def _process_tracks_dict_list(
     返回:
         tuple: (tracks列表, 全局参数字典)
     """
-    # 1. TrackConfig支持的参数
     supported_params = {
-        'file', 'type',  # 特殊处理：file和type是必需的
+        'file', 'type',
         'color', 'alpha', 'number_of_bins', 'summary_method',
         'plot_type', 'min_value', 'max_value', 'labels', 'fontsize', 'name',
-        # GTF-specific parameters
         'gtf_style', 'border_color', 'color_utr', 'color_backbone',
         'color_arrow', 'line_width', 'height_utr', 'height_intron',
         'arrowhead_fraction', 'arrowhead_included', 'arrow_interval',
         'prefered_name'
     }
 
-    # 2. 创建tracks列表
     tracks = []
     for track_dict in tracks_dict_list:
-        # 2.1 提取必需参数
         if 'file' not in track_dict:
             raise ValueError("每个track字典必须包含'file'参数")
 
         file_path = track_dict['file']
 
-        # 2.2 提取可选参数
         track_type = track_dict.get('type', None)
         track_kwargs = {}
 
-        # 处理字典中的所有参数
         for param_name, param_value in track_dict.items():
-            # 跳过已处理的特殊参数
             if param_name in ['file', 'type']:
                 continue
 
-            # 验证参数是否支持
             if param_name in supported_params:
                 track_kwargs[param_name] = param_value
             else:
-                # 未知参数，忽略或警告
                 # 为了向后兼容，我们忽略未知参数
                 pass
 
-        # 2.3 创建track
         track = create_track(file_path, track_type, **track_kwargs)
         tracks.append(track)
 
-    # 3. 所有kwargs都是全局参数（字典格式不需要全局参数）
     global_params = kwargs
 
     return tracks, global_params
@@ -1849,7 +1607,6 @@ def _build_tracks_params_matrix(
     返回:
         tuple: (tracks列表, 全局参数字典)
     """
-    # 检查输入格式
     if tracks is not None:
         # 新推荐格式：tracks字典列表
         return _process_tracks_dict_list(tracks, **kwargs)
@@ -1889,35 +1646,29 @@ def _process_traditional_params(
     返回:
         tuple: (tracks列表, 全局参数字典)
     """
-    # 1. TrackConfig支持的参数
     supported_params = {
         'color', 'alpha', 'number_of_bins', 'summary_method',
         'plot_type', 'min_value', 'max_value', 'labels', 'fontsize', 'name',
-        # GTF-specific parameters
         'gtf_style', 'border_color', 'color_utr', 'color_backbone',
         'color_arrow', 'line_width', 'height_utr', 'height_intron',
         'arrowhead_fraction', 'arrowhead_included', 'arrow_interval',
         'prefered_name'
     }
 
-    # 2. 提取所有需要按track索引分配的参数
+    # 逐轨分配列表参数，标量供所有轨道共用。
     track_params = {}
     for param_name in supported_params:
         if param_name in kwargs:
             param_value = kwargs[param_name]
-            # 处理列表形式的参数（如min_value=[0, 0]）
             if isinstance(param_value, list):
                 track_params[param_name] = param_value
             else:
-                # 单值参数（如所有track共用）
                 track_params[param_name] = param_value
 
-    # 3. 创建tracks列表
     tracks = []
     for i, file_path in enumerate(file_paths):
         print(file_path)
 
-        # 3.1 确定当前track的类型
         current_track_type = None
         if track_type is not None:
             if isinstance(track_type, list):
@@ -1926,43 +1677,32 @@ def _process_traditional_params(
             else:
                 current_track_type = track_type
 
-        # 3.2 提取当前track的参数
         track_kwargs = {}
 
-        # 处理track_type
         if current_track_type:
-            # 类型已通过参数传递，不需要存储到config中
             pass
 
-        # 处理颜色
         if colors and i < len(colors):
             track_kwargs['color'] = colors[i]
 
-        # 处理名称
         if names and i < len(names):
             name_value = names[i]
-            if name_value:  # 非空字符串才设置name
+            if name_value:
                 track_kwargs['name'] = name_value
-            # 空字符串或不提供name -> 不设置name属性（保持为None）
 
-        # 处理其他track参数
         for param_name, param_value in track_params.items():
             if param_name == 'name':
-                continue  # name已经处理过了
+                continue
 
             if isinstance(param_value, list):
-                # 列表形式的参数，按索引分配
                 if i < len(param_value):
                     track_kwargs[param_name] = param_value[i]
             else:
-                # 单值参数，所有track共用
                 track_kwargs[param_name] = param_value
 
-        # 3.3 创建track
         track = create_track(file_path, current_track_type, **track_kwargs)
         tracks.append(track)
 
-    # 4. 分离track参数和全局参数
     global_params = {}
     for param_name, param_value in kwargs.items():
         if param_name not in supported_params:
@@ -1983,11 +1723,8 @@ def add_coordinate_labels_for_tracks(ax, xmin, xmax, ymin, ymax, start_pos, end_
         fontsize: 字体大小，默认5
         offset_ratio: 偏移比例，默认0.2
     """
-    # 使用axes相对坐标，确保位置稳定
-    # 将标签放在axes内部，靠近底部边缘的位置
-    offset_axes = 0.05  # axes高度的5%，让标签靠近底部边缘但仍在内部
+    offset_axes = 0.05
 
-    # 将坐标标签添加到axes内部底部
     # 使用transform=ax.get_xaxis_transform()将标签放在axes底部
     ax.text(
         xmin, -offset_axes,
@@ -2002,7 +1739,6 @@ def add_coordinate_labels_for_tracks(ax, xmin, xmax, ymin, ymax, start_pos, end_
         transform=ax.get_xaxis_transform()
     )
 
-    # 添加染色体标签（在坐标标签下方）
     ax.text(
         (xmin + xmax) / 2, -offset_axes,
         chrom,
@@ -2087,11 +1823,9 @@ def quick_plot(
           * 'fontsize': 字体大小（可选，默认5）
           * 以及其他TrackConfig支持的参数
     """
-    # 1. 验证必需参数
     if region is None:
         raise ValueError("必须提供region参数")
 
-    # 2. 构建tracks参数矩阵 - 系统性参数处理
     tracks, global_params = _build_tracks_params_matrix(
         file_paths=file_paths,
         tracks=tracks,
@@ -2102,16 +1836,11 @@ def quick_plot(
         **kwargs
     )
 
-    # 3. 检查tracks数量和类型
     track_types = [track.track_type for track in tracks]
     print(f"Tracks detected: {track_types}")
 
-    # 4. 所有tracks（包括单个）都使用plot_mixed_tracks
-    # 这实现了真正的统一架构和扩展性
     print("Using unified mixed tracks plotting function...")
 
-    # 5. 传递参数给plot_mixed_tracks
-    # 分离全局参数和track专用参数
     plot_mixed_tracks(
         tracks=tracks,
         region=region,
@@ -2121,10 +1850,10 @@ def quick_plot(
         right_margin=right_margin,
         track_heights=track_heights,
         dpi=dpi,
-        **global_params  # 全局参数（如GTF专用参数等）
+        **global_params
     )
 
 
 # 向后兼容别名
-plot_tracks = plot_bw_tracks  # 保留旧的plot_tracks名称作为plot_bw_tracks的别名
+plot_tracks = plot_bw_tracks
 

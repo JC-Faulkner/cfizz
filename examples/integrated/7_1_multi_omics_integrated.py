@@ -3,10 +3,7 @@
 """
 7_1: 多组学整合可视化 (Hi-C + GTF + BED + BigWig tracks)
 
-复刻 l_2_multi_gene_visualization.py (T-9.14 已迁到 demo 数据集)
-的所有业务逻辑,但完全基于 cfizz()。
-
-数据:iPSC 多组学(hiPSC_nor + hiPSC_var 三组学) — T-9.14 切到 demo 数据集
+数据来自 hiPSC_nor 和 hiPSC_var 样本。
 - Hi-C: cfizz/demo/data/hiPSC_{nor,var}_chr17.mcool
 - GTF: cfizz/demo/data/{gene}.gtf
 - BigWig: ATAC / CUTTag-CTCF / CUTTag-H3K27ac / RNA-Seq (cfizz/demo/data/, 均已切到 chr17:75.4-76.34M)
@@ -18,14 +15,7 @@
     python 7_1_multi_omics_integrated.py
     # 产出:cfizz/demo/output/7_1_multi_omics_integrated/
 
-    # 自定义每条 BW 的 ymax / ymin(改脚本开头的 TRACK_YLIM 字典)
-    # 然后编辑文件顶部 TRACK_YLIM = {"max_value": [...], "min_value": [...]}
-设计:
-- 完全照搬 l_2 的 5 段配置 + 11 类辅助函数 + run_multi_gene_visualization + main()
-- import 改为 cfizz.api.integrated.{quick_plot_integrated, GenomeRange}
-- 移除 l_2 的 HICVIZ_PRO_PATH 注入(不需要了)
-- tracks 顺序跟 l_2 完全一致:GTF → BED → ATAC×2 → H3K27ac×2 → CTCF×2 → RNA×2
-- 默认 width=6 / left_margin=1.0 / right_margin=2.0(跟 l_2)
+可在 TRACK_YLIM 中按 ATAC、H3K27ac、CTCF、RNA 的顺序设置各轨道的显示范围。
 """
 
 import os
@@ -33,25 +23,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-# T-9.14: 让 python 7_1_multi_omics_integrated.py 直接跑(不需要 PYTHONPATH)
-# 相对路径:7_× 在 cfizz/examples/integrated/<name>.py → 上 4 层到项目根目录
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src"))
 
 from cfizz.api.integrated import quick_plot_integrated
 from cfizz.api.integrated.heatmap_tracks import GenomeRange
 
 
-
-# ============================================================
-# T-7.7: 每条 BigWig 的 ymin/ymax 自定义(if-else 嵌套 + flag 切换)
-# ============================================================
-# 切换方法:
-#   - USE_TRACK_YLIM = True  → 用下面 dict 设的 ymin/ymax(忠实于用户值)
-#   - USE_TRACK_YLIM = False → 不设 ylim,每条 BW 自动从数据算 + 20% headroom
-#
-# 长度可短不可长,短了就给前 N 条,尾部不设 = 自动
-# 当前默认:8 条 BW 全设
-# ============================================================
+# 关闭 USE_TRACK_YLIM 可让各轨道自动选择显示范围。
 USE_TRACK_YLIM = True
 
 if USE_TRACK_YLIM:
@@ -62,40 +40,30 @@ if USE_TRACK_YLIM:
 else:
     TRACK_YLIM = None
 
-# ============================================================================
-# T-9.14: 配置区域(相对路径 demo 数据集)
-# ============================================================================
 DEMO_DATA = Path(__file__).resolve().parent.parent.parent / "demo" / "data"
 
-# Hi-C (.mcool) 文件
 HIC_FILES = {
-    "hiPSC_nor": DEMO_DATA / "hiPSC_nor_chr17.mcool",  # 原 C7
-    "hiPSC_var": DEMO_DATA / "hiPSC_var_chr17.mcool",  # 原 D11
+    "hiPSC_nor": DEMO_DATA / "hiPSC_nor_chr17.mcool",
+    "hiPSC_var": DEMO_DATA / "hiPSC_var_chr17.mcool",
 }
 
-# GTF 目录(已经按基因切好)
-GENE_GTF_DIR = DEMO_DATA  # FOXJ1.gtf / 19_genes_subset.gtf 等直接放在这里
+GENE_GTF_DIR = DEMO_DATA
 
-# Enhancers BED 文件(T-9.14: 用区域子集)
 ENHANCER_BED_FILE = DEMO_DATA / "concordant_enhancer.chr17_75.4-76.34M.bed"
 
-# CUTTag/ATAC BigWig 目录(同 l_2:chr17 数据)
 MERGED_BW_DIR = DEMO_DATA
 
-# RNA-Seq BigWig 目录(同 l_2:chr17 数据)
 RNA_BW_DIR = DEMO_DATA
 
-# 输出目录(T-9.14: 相对 demo/output)
 OUTPUT_DIR = Path(__file__).resolve().parent.parent.parent / "demo" / "output" / "7_1_multi_omics_integrated"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # 区域扩展配置(bp)
 SCALE_CONFIG = {
-    "small": 100_000,   # 100kb
-    "large": 1_000_000,  # 1Mb
+    "small": 100_000,
+    "large": 1_000_000,
 }
 
-# 染色体最大长度映射
 CHR_MAX_LENGTH = {
     "chr1": 248956422, "chr2": 242193529, "chr3": 198295559,
     "chr4": 190214555, "chr5": 181538259, "chr6": 170805979,
@@ -108,16 +76,13 @@ CHR_MAX_LENGTH = {
     "chrM": 16569,
 }
 
-# 默认 flank 配置
-DEFAULT_FLANK = 500_000  # 500kb
+DEFAULT_FLANK = 500_000
 
-# 样本颜色配置(T-9.14: 跟 sample name 同步)
 SAMPLE_COLORS = {
-    "hiPSC_nor": "#666666",  # 原 C7 灰色(对照组)
-    "hiPSC_var": "#C0392B",  # 原 D11 深红(实验组)
+    "hiPSC_nor": "#666666",
+    "hiPSC_var": "#C0392B",
 }
 
-# 比较组配置(T-9.14: 跟 sample name + comparison key 同步)
 # 顺序:hiPSC_nor 在前(对照组),hiPSC_var 在后(实验组)
 COMPARISONS = {
     "hiPSC_var--hiPSC_nor": {
@@ -130,9 +95,6 @@ COMPARISONS = {
 }
 
 
-# ============================================================================
-# 辅助函数(同 l_2 风格)
-# ============================================================================
 def get_hic_path(sample: str) -> str:
     """获取 Hi-C mcool 路径"""
     hic_file = HIC_FILES[sample]
@@ -140,7 +102,7 @@ def get_hic_path(sample: str) -> str:
 
 
 def get_bw_path(sample: str, assay_type: str, chrom: str) -> str:
-    """获取 BigWig 文件路径(同 l_2 文件命名约定)"""
+    """获取 BigWig 文件路径"""
     if assay_type == "rna":
         bw_file = RNA_BW_DIR / f"{sample}_{chrom}_mean.bw"
         if bw_file.exists():
@@ -230,7 +192,7 @@ def calculate_region(gene_info: dict, flank: int) -> str:
 
 
 def merge_gtf_files(gene_names: list, output_path: str) -> bool:
-    """合并多个基因的 GTF 文件(同 l_2)"""
+    """合并多个基因的 GTF 文件"""
     all_lines = []
     for gene_name in gene_names:
         gtf_path = get_gene_gtf_path(gene_name)
@@ -246,15 +208,10 @@ def merge_gtf_files(gene_names: list, output_path: str) -> bool:
     return False
 
 
-
-
-# ============================================================================
-# 主可视化函数
-# ============================================================================
 def run_multi_gene_visualization(
     gene_names: list, comparison: str, region: str, **kwargs
 ):
-    """多基因多组学可视化(同 l_2)"""
+    """多基因多组学可视化"""
     chrom, start, end = parse_region(region)
     genes_str = (
         "_".join(gene_names[:3])
@@ -269,7 +226,6 @@ def run_multi_gene_visualization(
 
     samples = COMPARISONS[comparison]
 
-    # ============ 准备 Hi-C configs ============
     hics = []
     for i, sample in enumerate(samples["hic"]):
         hic_path = get_hic_path(sample)
@@ -281,19 +237,17 @@ def run_multi_gene_visualization(
                 "color_scale": "linear",
                 "balance": True,
                 "name": sample,
-                "flip_vertical": (i == 1),  # D11 翻转(跟 l_2 一致)
+                "flip_vertical": (i == 1),
             })
             print(f"  [OK] Hi-C {sample}")
         else:
             print(f"  [警告] Hi-C {sample}: 文件不存在")
 
-    # ============ 准备 Tracks(同 l_2 顺序) ============
     tracks = []
     temp_gtf = None
 
-    # 1. GTF track(贴近 Hi-C,第一个)
+    # 第一条轨道紧邻 Hi-C 热图。
     if len(gene_names) == 1:
-        # 单基因,直接用现成 gtf
         gtf_path = get_gene_gtf_path(gene_names[0])
         if gtf_path:
             tracks.append({
@@ -313,7 +267,6 @@ def run_multi_gene_visualization(
         else:
             print(f"  [警告] GTF {gene_names[0]} 不存在")
     else:
-        # 多基因,合并 GTF
         temp_gtf = tempfile.NamedTemporaryFile(mode="w", suffix=".gtf", delete=False)
         temp_gtf.close()
         if merge_gtf_files(gene_names, temp_gtf.name):
@@ -331,7 +284,6 @@ def run_multi_gene_visualization(
                 "line_width": 1.0,
             })
 
-    # 2. Enhancers BED track(同 l_2)
     enhancer_bed_path = get_enhancers_bed_path()
     if enhancer_bed_path:
         tracks.append({
@@ -347,8 +299,6 @@ def run_multi_gene_visualization(
     else:
         print(f"  [警告] Enhancers BED: 文件不存在")
 
-    # 3. ATAC + H3K27ac + CTCF + RNA × 2 sample(每个 assay 2 个,共 8 BW)
-    # l_2 顺序:ATAC → H3K27ac → CTCF → RNA
     bw_assay_order = ["atac", "h3k27ac", "ctcf", "rna"]
 
     bw_track_idx = 0
@@ -367,8 +317,6 @@ def run_multi_gene_visualization(
                 "min_value": 0,
             }
 
-            # T-7.5b: 注入 max_value
-            # T-7.6: 用脚本开头 TRACK_YLIM dict 注入每条 BW 的 ymin/ymax(可短不可长)
             injected = False
             if TRACK_YLIM:
                 if "max_value" in TRACK_YLIM and bw_track_idx < len(TRACK_YLIM["max_value"]):
@@ -394,7 +342,6 @@ def run_multi_gene_visualization(
             os.unlink(temp_gtf.name)
         return
 
-    # 输出文件名
     output_dir = Path(kwargs.get("output_dir", OUTPUT_DIR))
     output_dir.mkdir(parents=True, exist_ok=True)
     output_prefix = str(
@@ -402,13 +349,12 @@ def run_multi_gene_visualization(
     )
     print(f"  输出: {output_prefix}")
 
-    # 执行可视化(完全用 cfizz 的 quick_plot_integrated)
     quick_plot_integrated(
         hics=hics,
         tracks=tracks,
         region=GenomeRange(chrom, start, end),
         output=output_prefix,
-        width_cm=kwargs.get("width", 6),         # 默认 6
+        width_cm=kwargs.get("width", 6),
         gap_cm=kwargs.get("gap", 0.1),
         left_margin_cm=kwargs.get("left_margin", 1.0),
         right_margin_cm=kwargs.get("right_margin", 2.0),
@@ -417,18 +363,13 @@ def run_multi_gene_visualization(
 
     print(f"  完成: {output_prefix}.png")
 
-    # 清理临时文件
     if temp_gtf and Path(temp_gtf.name).exists():
         os.unlink(temp_gtf.name)
 
 
-# ============================================================================
-# T-9.14: 直接入口(硬编码参数,无 argparse)
-# ============================================================================
 def main():
-    # 7_× 统一范围(940kb)
     GENES = ["FOXJ1"]  # 7_1 单基因
-    REGION = "chr17:75400000-76340000"  # 940kb / 94 bin 整数倍
+    REGION = "chr17:75400000-76340000"
     COMPARISON = "hiPSC_var--hiPSC_nor"
 
     print("=" * 60)

@@ -10,23 +10,18 @@ Example 5_2: Primary Analysis Visualization
   3. TAD (plot_heatmap_with_tad_boundaries / plot_multi_heatmap_with_tad_boundaries)
   4. Loop (plot_heatmap_with_loops / plot_multi_heatmap_with_loops / quick_plot_integrated)
 
-一句话解决问题(在 cfizz/ 根目录):
+在 cfizz 根目录运行
   python examples/5_2_primary_analysis_visualization.py
 
 可视化区域(chr17 demo mcool):
   - Heatmap/TAD/Loop: chr17:10_000_000 - 12_000_000 (2Mb @ 10kb)
   - Compartment: chr17 示例范围 (0-83M, 100kb)
 
-设计哲学:
-  - 只用 viz / api 层，不动任何 analyze 层
-  - 不导入 cfizz.io.paths (已放弃)
-  - 不导入 hicviz 任何模块
-  - 复用 5_1 产物，只算 O/E 矩阵自己算
+复用 5_1 的结果，按需计算或读取 O/E 矩阵。
 """
 
 import sys
 import os
-# 脚本位于 cfizz/examples/<name>.py → 把仓库的 src/ 加入 sys.path
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
@@ -37,32 +32,24 @@ matplotlib.use('Agg')
 from cfizz.io.paths import cooler_basename
 
 
-# === 数据(相对路径) ===
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
-# 5_1/5_2 共用一个 output 目录(因为 5_2 读 5_1 产物)
 OUTPUT_DIR = os.path.join(OUTPUT_ROOT, "5_1_primary_analysis_template")
 
-# FASTA: 5_2 暂不使用, 保留供未来扩展
 FASTA_PATH = os.environ.get("CFIZZ_FASTA", "/path/to/hg38.fa")
 
-# === 双 sample (hiPSC demo) ===
 SAMPLES = {
-    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),  # 肿瘤
-    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),  # 正常
+    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),
+    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),
 }
 
-# === 5_1 产物路径(5_1 已跑通,直接读) ===
 COMP_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/compartment"
 TAD_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/tad"
 LOOP_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/loop"
 
-# === 5_2 产物路径(本脚本新增) ===
 VIZ_DIR = f"{OUTPUT_DIR}/2_visualization"
 
-
-# === 辅助函数 ===
 
 def viz_already_done(viz_dir: str, min_files: int = 1) -> bool:
     """
@@ -76,8 +63,6 @@ def viz_already_done(viz_dir: str, min_files: int = 1) -> bool:
     return len(files) >= min_files
 
 
-# === 核心函数 ===
-
 def visualize_heatmap(samples, viz_dir):
     """
     可视化基础热图(单 sample + 多 sample + quick_plot_integrated)
@@ -89,11 +74,10 @@ def visualize_heatmap(samples, viz_dir):
 
     results = []
     chrom = "chr17"
-    start_pos = 10_000_000   # 改为 chr17:10M-12M (2Mb)
+    start_pos = 10_000_000
     end_pos = 12_000_000
     resolution = 10_000
 
-    # 单 sample
     for sample_name, mcool_path in samples.items():
         sample_viz_dir = f"{viz_dir}/heatmap/{sample_name}"
         os.makedirs(sample_viz_dir, exist_ok=True)
@@ -118,7 +102,6 @@ def visualize_heatmap(samples, viz_dir):
             results.append((sample_name, 'error', elapsed))
             print(f"  ❌ {sample_name}: {e}")
 
-    # 多 sample
     multi_viz_dir = f"{viz_dir}/heatmap/multi"
     os.makedirs(multi_viz_dir, exist_ok=True)
     start = time.time()
@@ -144,7 +127,6 @@ def visualize_heatmap(samples, viz_dir):
         results.append(("multi", 'error', elapsed))
         print(f"  ❌ multi: {e}")
 
-    # quick_plot_integrated (多 sample 整合图, n_tracks=0 只画热图)
     qp_viz_dir = f"{viz_dir}/heatmap/quick_plot_integrated"
     os.makedirs(qp_viz_dir, exist_ok=True)
     start = time.time()
@@ -160,7 +142,7 @@ def visualize_heatmap(samples, viz_dir):
                 'balance': False,
                 'resolution': resolution,
                 'flip_vertical': flip,
-                'triangle_ratio': 1,  # 全三角
+                'triangle_ratio': 1,
             })
         output = f"{qp_viz_dir}/heatmap_quick_plot"
         quick_plot_integrated(
@@ -204,17 +186,14 @@ def visualize_compartment(samples, viz_dir, comp_dir):
     end_pos = 83_000_000  # 固定展示 0–83 Mb，设为 None 可覆盖末尾不足一个 bin 的区段
     resolution = 100_000
 
-    # 准备多 sample 数据
     multi_eig_paths = []
     multi_oe_paths = []
     multi_sample_names = []
 
-    # 单 sample
     for sample_name, mcool_path in samples.items():
         sample_viz_dir = f"{viz_dir}/compartment/{sample_name}"
         os.makedirs(sample_viz_dir, exist_ok=True)
 
-        # Step A: 5_1 已算的 eigenvector 路径(只读不重算)
         from cfizz.io.paths import compartment as compartment_paths
         eig_path = compartment_paths(
             sample_name, os.path.join(comp_dir, sample_name), chrom, resolution
@@ -224,7 +203,6 @@ def visualize_compartment(samples, viz_dir, comp_dir):
             results.append((sample_name, 'error', 0))
             continue
 
-        # Step B: 调 load_or_compute_oe_matrix()算 O/E 矩阵
         # 缓存到 sample_viz_dir(避免污染 5_1 的 1_computation 目录)
         start = time.time()
         try:
@@ -240,12 +218,10 @@ def visualize_compartment(samples, viz_dir, comp_dir):
             print(f"  [{sample_name}] O/E 矩阵 shape: {oe_matrix.shape}, "
                   f"elapsed: {time.time()-start:.1f}s")
 
-            # Step C: oe.npy 路径(给 plot_compartment 用)
             oe_npy_path = compartment_paths(
                 sample_name, sample_viz_dir, chrom, resolution
             )["oe_npy"]
 
-            # Step D: 画图(plot_compartment 自己内部读路径 + 切片)
             plot_result = plot_compartment(
                 eig_tsv_path=eig_path,
                 oe_npy_path=oe_npy_path,
@@ -262,7 +238,6 @@ def visualize_compartment(samples, viz_dir, comp_dir):
             results.append((sample_name, 'success', elapsed))
             print(f"  ✅ {sample_name}: {elapsed:.1f}s")
 
-            # 累积到 multi
             multi_eig_paths.append(eig_path)
             multi_oe_paths.append(oe_npy_path)
             multi_sample_names.append(sample_name)
@@ -271,7 +246,6 @@ def visualize_compartment(samples, viz_dir, comp_dir):
             results.append((sample_name, 'error', elapsed))
             print(f"  ❌ {sample_name}: {e}")
 
-    # 多 sample(generate_multi_compartment 读路径列表)
     if len(multi_eig_paths) >= 2:
         multi_viz_dir = f"{viz_dir}/compartment/multi"
         os.makedirs(multi_viz_dir, exist_ok=True)
@@ -313,19 +287,17 @@ def visualize_tad(samples, viz_dir, tad_dir):
 
     results = []
     chrom = "chr17"
-    start_pos = 10_000_000   # 改为 chr17:10M-12M (2Mb)
+    start_pos = 10_000_000
     end_pos = 12_000_000
     resolution = 10_000
     window_size = 100_000
 
-    # 收集所有 sample 的 insulation paths
     valid_pairs = []
     for sample_name, mcool_path in samples.items():
         insulation_path = f"{tad_dir}/{sample_name}/1_0.{cooler_basename(mcool_path)}.{resolution}.insulation.tsv"
         if os.path.exists(insulation_path):
             valid_pairs.append((sample_name, mcool_path, insulation_path))
 
-    # 单 sample (triangle_ratio=1)
     for sample_name, mcool_path, insulation_path in valid_pairs:
         sample_viz_dir = f"{viz_dir}/tad/{sample_name}"
         os.makedirs(sample_viz_dir, exist_ok=True)
@@ -336,7 +308,7 @@ def visualize_tad(samples, viz_dir, tad_dir):
             quick_plot_integrated(
                 hics=[{
                     'file': mcool_path,
-                    'triangle_ratio': 1,  # 全三角
+                    'triangle_ratio': 1,
                     'cmap': 'Reds',
                     'balance': False,
                     'name': sample_name,
@@ -362,7 +334,6 @@ def visualize_tad(samples, viz_dir, tad_dir):
             results.append((sample_name, 'error', elapsed))
             print(f"  ❌ {sample_name}: {e}")
 
-    # 多 sample (各自用自己的 boundary, triangle_ratio=0.5 半三角)
     multi_viz_dir = f"{viz_dir}/tad/multi"
     os.makedirs(multi_viz_dir, exist_ok=True)
     
@@ -372,13 +343,13 @@ def visualize_tad(samples, viz_dir, tad_dir):
             # hiPSC_var 不翻转, hiPSC_nor 翻转用于对齐比较, 配色统一用 Reds
             hics = []
             for i, (sample_name, mcool_path, insulation_path) in enumerate(valid_pairs):
-                flip = (i == 1)  # 第二个 sample 翻转
+                flip = (i == 1)
                 hics.append({
                     'file': mcool_path,
-                    'triangle_ratio': 0.5,  # 半三角
-                    'cmap': 'Reds',  # 配色统一
+                    'triangle_ratio': 0.5,
+                    'cmap': 'Reds',
                     'balance': False,
-                    'name': sample_name,  # 去掉 "(shared boundary)"
+                    'name': sample_name,
                     'flip_vertical': flip,
                     'insulation_path': insulation_path,  # 各自用自己的 boundary
                     'window_size': window_size,
@@ -423,16 +394,14 @@ def visualize_loop(samples, viz_dir, loop_dir):
 
     results = []
     chrom = "chr17"
-    start_pos = 10_000_000   # 改为 chr17:10M-12M (2Mb)
+    start_pos = 10_000_000
     end_pos = 12_000_000
     resolution = 10_000
 
-    # 单 sample
     for sample_name, mcool_path in samples.items():
         sample_viz_dir = f"{viz_dir}/loop/{sample_name}"
         os.makedirs(sample_viz_dir, exist_ok=True)
 
-        # Loop 实际产物路径(固定用 10k 的 loops 文件)
         loops_path = f"{loop_dir}/{sample_name}/{cooler_basename(mcool_path)}.10k.loops.txt"
 
         if not os.path.exists(loops_path):
@@ -464,7 +433,6 @@ def visualize_loop(samples, viz_dir, loop_dir):
             results.append((sample_name, 'error', elapsed))
             print(f"  ❌ {sample_name}: {e}")
 
-    # 多 sample
     multi_viz_dir = f"{viz_dir}/loop/multi"
     os.makedirs(multi_viz_dir, exist_ok=True)
     valid_pairs = []
@@ -500,7 +468,6 @@ def visualize_loop(samples, viz_dir, loop_dir):
             results.append(("multi", 'error', elapsed))
             print(f"  ❌ multi: {e}")
 
-    # quick_plot_integrated(2 sample 整合图,n_tracks=0 只画热图+loop 标注)
     # hiPSC_var 不翻转, hiPSC_nor 翻转用于对齐比较
     qp_viz_dir = f"{viz_dir}/loop/quick_plot_integrated"
     os.makedirs(qp_viz_dir, exist_ok=True)
@@ -509,11 +476,11 @@ def visualize_loop(samples, viz_dir, loop_dir):
         try:
             hics = []
             for i, (sample_name, mcool_path, loops_path) in enumerate(valid_pairs):
-                flip = (i == 1)  # 第二个 sample 翻转对齐
+                flip = (i == 1)
                 hics.append({
                     'file': mcool_path,
                     'name': sample_name,
-                    'cmap': 'Reds',  # 配色统一
+                    'cmap': 'Reds',
                     'color_scale': 'linear',
                     'balance': False,
                     'resolution': resolution,
@@ -543,8 +510,6 @@ def visualize_loop(samples, viz_dir, loop_dir):
     return results
 
 
-# === 主函数 ===
-
 def main():
     print("=" * 70)
     print("Example 5_2: Primary Analysis Visualization")
@@ -563,11 +528,9 @@ def main():
     os.makedirs(VIZ_DIR, exist_ok=True)
     overall_start = time.time()
 
-    # Step 1: Heatmap
     print("=" * 70)
     print("Step 1: Heatmap 可视化")
     print("=" * 70)
-    # 只有 multi 和 quick_plot_integrated 都存在时才跳过整个块
     if (viz_already_done(f"{VIZ_DIR}/heatmap/hiPSC_var") 
         and viz_already_done(f"{VIZ_DIR}/heatmap/hiPSC_nor")
         and viz_already_done(f"{VIZ_DIR}/heatmap/multi")
@@ -577,7 +540,6 @@ def main():
     else:
         heatmap_results = visualize_heatmap(SAMPLES, VIZ_DIR)
 
-    # Step 2: Compartment
     print("\n" + "=" * 70)
     print("Step 2: Compartment 可视化")
     print("=" * 70)
@@ -590,7 +552,6 @@ def main():
     else:
         comp_results = visualize_compartment(SAMPLES, VIZ_DIR, COMP_COMPUTATION_DIR)
 
-    # Step 3: TAD(库 bug 已修,必跑)
     print("\n" + "=" * 70)
     print("Step 3: TAD 可视化")
     print("=" * 70)
@@ -600,7 +561,6 @@ def main():
     else:
         tad_results = visualize_tad(SAMPLES, VIZ_DIR, TAD_COMPUTATION_DIR)
 
-    # Step 4: Loop
     print("\n" + "=" * 70)
     print("Step 4: Loop 可视化")
     print("=" * 70)
@@ -613,7 +573,6 @@ def main():
     else:
         loop_results = visualize_loop(SAMPLES, VIZ_DIR, LOOP_COMPUTATION_DIR)
 
-    # 总结(显示 skipped vs success)
     total_elapsed = time.time() - overall_start
     print("\n" + "=" * 70)
     print("Summary")

@@ -16,18 +16,17 @@ warnings.filterwarnings('ignore', category=RuntimeWarning)
 def call_loops_hiccups(
     matrix: np.ndarray,
     resolution: int,
-    window_size: int = 5,          # 1_7 标准
-    peak_width: int = 2,           # 1_7 标准
-    only_anchors: bool = True,     # 新加(1_7 有)
-    nproc: int = 1,                # 新加(多进程)
-    use_cache: bool = True,        # 新加(缓存)
-    cache_path: str = None,        # 新加(缓存路径)
+    window_size: int = 5,
+    peak_width: int = 2,
+    only_anchors: bool = True,
+    nproc: int = 1,
+    use_cache: bool = True,
+    cache_path: str = None,
     FDR_threshold: float = 0.1,
-    max_distance: int = 20_000_000  # 1_7 标准(20Mb)
+    max_distance: int = 20_000_000
 ) -> pd.DataFrame:
     """
     Call chromatin loops using a simplified HiCCUPS-style algorithm.
-    (1_7 对齐版: 支持多进程并行 + 灵活分层缓存)
     
     Parameters
     ----------
@@ -36,13 +35,13 @@ def call_loops_hiccups(
     resolution : int
         Bin resolution (bp)
     window_size : int
-        Window size for peak detection (bins) [1_7 标准: 5]
+        Window size for peak detection (bins).
     peak_width : int
-        Width for peak area [1_7 标准: 2]
+        Width of the peak area (bins).
     only_anchors : bool
-        Only report anchor regions [1_7 有]
+        Only report anchor regions.
     nproc : int
-        Number of parallel processes [1_7 有]
+        Number of parallel processes.
     use_cache : bool
         Use cached results if available
     cache_path : str
@@ -50,7 +49,7 @@ def call_loops_hiccups(
     FDR_threshold : float
         False discovery rate threshold
     max_distance : int
-        Maximum loop distance (bp) [1_7 标准: 20Mb]
+        Maximum loop distance (bp).
         
     Returns
     -------
@@ -60,7 +59,6 @@ def call_loops_hiccups(
     import os
     import multiprocessing
     
-    # 缓存检查(灵活分层)
     if use_cache and cache_path and os.path.exists(cache_path):
         try:
             cached_df = pd.read_csv(cache_path)
@@ -72,13 +70,10 @@ def call_loops_hiccups(
     n = matrix.shape[0]
     max_distance_bins = max_distance // resolution
     
-    # Normalize matrix
     normalized = _normalize_for_loop_calling(matrix)
     
-    # Find peaks
     loops = []
     
-    # 多进程并行(外层 for i 分配到多进程)
     if nproc > 1:
         def process_row(args):
             i, n, window_size, max_distance_bins, normalized, peak_width, resolution = args
@@ -91,19 +86,15 @@ def call_loops_hiccups(
                     row_loops.append(loop)
             return row_loops
         
-        # 准备任务参数
         tasks = [(i, n, window_size, max_distance_bins, normalized, peak_width, resolution) 
                  for i in range(n)]
         
-        # 多进程执行
         with multiprocessing.Pool(nproc) as pool:
             results = pool.map(process_row, tasks)
         
-        # 合并结果
         for row_loops in results:
             loops.extend(row_loops)
     else:
-        # 单进程模式
         for i in range(n):
             for j in range(i + window_size, min(n, i + max_distance_bins)):
                 loop = _find_peak_at_position(
@@ -118,11 +109,9 @@ def call_loops_hiccups(
         loops_df = pd.DataFrame(loops)
         loops_df = loops_df.sort_values('score', ascending=False).reset_index(drop=True)
         
-        # Remove nearby duplicates
         loops_df = _remove_nearby_loops(loops_df, window_size)
         result_df = loops_df
     
-    # 保存缓存
     if use_cache and cache_path:
         try:
             os.makedirs(os.path.dirname(cache_path), exist_ok=True)
@@ -137,7 +126,6 @@ def _find_peak_at_position(i, j, n, normalized, peak_width, resolution, window_s
     """检查指定位置是否是峰值"""
     center_value = normalized[i, j]
     
-    # Check if local maximum
     is_peak = True
     local_mean = 0
     local_count = 0
@@ -156,7 +144,6 @@ def _find_peak_at_position(i, j, n, normalized, peak_width, resolution, window_s
     if is_peak and local_count > 0:
         local_mean /= local_count
         
-        # Calculate z-score-like statistic
         if local_mean > 0:
             score = (center_value - local_mean) / np.sqrt(local_mean)
         else:
@@ -254,10 +241,8 @@ def calculate_loop_score(
     if bin1 < 0 or bin1 >= n or bin2 < 0 or bin2 >= n:
         return 0
     
-    # Get center value
     center = matrix[bin1, bin2]
     
-    # Calculate local background
     background = 0
     count = 0
     
@@ -312,9 +297,6 @@ def filter_loops_by_distance(
     
     return loops[(distance >= min_distance) & (distance <= max_distance)]
 
-# =============================================================================
-# =============================================================================
-
 def call_loops(
     input_cool: str,
     output_file: str,
@@ -356,7 +338,6 @@ def call_loops(
     if window_widths is None:
         window_widths = [5]
     
-    # 确保输出目录存在
     output_file = Path(output_file)
     ensure_dir(output_file.parent)
     
@@ -440,10 +421,8 @@ def process_loops(
     if window_widths is None:
         window_widths = [5]
     
-    # 确保输出目录存在
     ensure_dir(output_dir)
     
-    # 构建输出文件路径
     from cfizz.io.paths import cooler_basename, loop
     basename = cooler_basename(mcool_path)
     output_file = loop(basename, output_dir, resolution)["loops_txt"]
@@ -451,7 +430,6 @@ def process_loops(
     if verbose:
         print(f"\n开始检测染色质环...")
     
-    # 调用loops
     output_file = call_loops(
         input_cool=mcool_path,
         output_file=output_file,
@@ -469,10 +447,7 @@ def process_loops(
     return output_file
 
 
-# =============================================================================
-# Loop Differential Analysis Functions (移植自 script/a_6_loops_diff.py)
-# Source: a_6 L59, L90, L167, L188, L214
-# =============================================================================
+# Differential loop analysis
 
 from pathlib import Path
 from scipy.spatial import cKDTree
@@ -484,15 +459,14 @@ import logging
 
 # 配色方案 (双向独立分析 - 二分类)
 LOOP_COLORS = {
-    'Stable': '#264653',      # 深青色
-    'Unique': '#E66F51'       # 红橙色
+    'Stable': '#264653',
+    'Unique': '#E66F51'
 }
 
 
 def load_loops_data(file_path: str) -> pd.DataFrame:
     """
     加载loops数据文件。
-    Source: a_6 L59
     
     Parameters
     ----------
@@ -503,14 +477,6 @@ def load_loops_data(file_path: str) -> pd.DataFrame:
     -------
     pd.DataFrame
         过滤后的显著loops DataFrame (q_product < 0.01)
-        
-    行为特征 6 问:
-    1. 输入: HiCCUPS原始输出文件
-    2. 输出: 过滤后DataFrame [chrom1, start1, end1, chrom2, start2, end2, ...]
-    3. 跟5_1产物关系: 读4_1 calls_loops输出的loops.txt，不重算
-    4. 跟a_6算法关系: 完全一致，L59-87
-    5. 调谁: pd.read_csv, dropna
-    6. 错误处理: numeric_cols dropna
     """
     print(f"  正在读取: {file_path}")
     column_names = [
@@ -550,7 +516,6 @@ def find_matching_loops(
 ) -> dict:
     """
     基于KDTree最近距离匹配loops。
-    Source: a_6 L90
     
     核心函数。使用cKDTree在bin空间最近邻匹配。
     
@@ -710,7 +675,6 @@ def load_plot_data_loops(output_path: Path) -> dict:
 def plot_loops_stacked_bar(data_dict: dict, comparison: str, output_dir: Path) -> None:
     """
     绘制Loops分类堆积柱状图。
-    Source: a_6 (参考a_5的绘图逻辑)
     """
     print(f"\n生成 {comparison} 堆积柱状图...")
     
@@ -857,7 +821,6 @@ def analyze_single_comparison_loops(
                             'partner_key', 'partner_bin1', 'partner_bin2',
                             'distance_bins', 'is_stable']
 
-            # 构造 partner 三列(从 partner loops 查表)
             def _lookup_partner(view_df, partner_df):
                 """根据 matched_idx2 查 partner_df 的 loop_key/bin1/bin2"""
                 # partner_df 是 load_loops_data 读出的, 缺少 bin1/bin2/loop_key 列, 现算

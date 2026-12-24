@@ -1,15 +1,8 @@
 """
 Path management for cfizz outputs.
 
-集中管理产物路径生成,避免 example / 上层代码手写路径导致 bug。
-
-设计哲学(见 DESIGN_PHILOSOPHY §4):
-- P4.1: x_y 编号系统,stage(1-4) + 子步骤 y(从 1 起)
-- P4.2: 文件名格式 = `stage_y_特征.限定.扩展`
-- P4.3: 目录格式 = `stage_x_特征名/`
-- P4.4: Stage 3 累计数据 + 图同目录
-- P4.5: Stage 2 viz 文件前缀用 `2_y` 即使在 3_aggregation/
-- P4.6: 三层抽象 StagePath → FeaturePath → make_filename
+文件名采用 stage_y_特征.限定.扩展，目录采用 stage_x_特征名。
+累计分析的表和图放在同一目录，图文件沿用可视化阶段的 2_y 前缀。
 
 使用示例:
     >>> from cfizz.io.paths import StagePath, FeaturePath, ComputeFeature, make_filename
@@ -27,16 +20,12 @@ from pathlib import Path
 import inspect
 
 
-# =============================================================================
-# Stage + Feature 枚举
-# =============================================================================
-
 class Stage(IntEnum):
     """4 个 stage 大类"""
-    COMPUTE = 1       # 数据生产
-    VISUALIZE = 2     # 单特征 viz
-    AGGREGATE = 3     # 累计分析
-    DIFFERENTIAL = 4  # 差异分析(未来)
+    COMPUTE = 1
+    VISUALIZE = 2
+    AGGREGATE = 3
+    DIFFERENTIAL = 4
 
 
 class ComputeFeature(IntEnum):
@@ -62,19 +51,11 @@ class AggregateFeature(IntEnum):
     APA = 3
 
 
-# =============================================================================
-# 类型别名(模块内使用)
-# =============================================================================
-
-# Union of all feature enums for type annotation
 Feature = _Union[ComputeFeature, VizFeature, AggregateFeature]
 
 
-# =============================================================================
-# x 编号查表(每 stage 内部,特征名 string → x int)
 # 用 string key 而非 enum key,避免 VizFeature(ComputeFeature.COMPARTMENT) 互转报错
 # key 必须跟 self.feature.name.lower() 完全对齐(DISTANCE → "distance")
-# =============================================================================
 
 _COMPUTE_X = {
     "distance": 1, "compartment": 2,
@@ -88,14 +69,12 @@ _AGGREGATE_X = {
     "saddle": 1, "tad_pileup": 2, "apa": 3,
 }
 
-# Stage → 查表字典 的映射(单源真相)
 _STAGE_TO_X_MAP = {
     Stage.COMPUTE: _COMPUTE_X,
     Stage.VISUALIZE: _VIZ_X,
     Stage.AGGREGATE: _AGGREGATE_X,
 }
 
-# Stage → 该 stage 支持的特征名集合(运行时 assert 用)
 _EXPECTED_FEATURE_NAMES = {
     Stage.COMPUTE: {"distance", "compartment", "tad", "loop"},
     Stage.VISUALIZE: {"heatmap", "compartment", "tad", "loop"},
@@ -103,10 +82,7 @@ _EXPECTED_FEATURE_NAMES = {
 }
 
 
-# =============================================================================
-# 静态查表(feature → sub 编号)
 # (Stage, feature_name, file_feature) → sub
-# =============================================================================
 
 _FILE_SUB_MAP = {
     # Stage 1: compartment 子产物
@@ -145,10 +121,6 @@ _FILE_SUB_MAP = {
     (Stage.AGGREGATE, "apa", "apa_heatmap"): 1,
 }
 
-
-# =============================================================================
-# Stage 大目录类
-# =============================================================================
 
 @dataclass(frozen=True)
 class StagePath:
@@ -197,10 +169,6 @@ class StagePath:
         }[stage]
 
 
-# =============================================================================
-# 文件名生成器
-# =============================================================================
-
 def make_filename(stage: int, sub: int, feature: str,
                   qualifiers: list, ext: str) -> str:
     """
@@ -228,10 +196,6 @@ def make_filename(stage: int, sub: int, feature: str,
     return ".".join(parts) + f".{ext}"
 
 
-
-# =============================================================================
-# 特征二级目录类(核心)
-# =============================================================================
 
 @dataclass(frozen=True)
 class FeaturePath:
@@ -272,8 +236,7 @@ class FeaturePath:
     @property
     def x(self) -> int:
         """特征 x 编号(根据 stage + feature.name 查表)"""
-        fname = self.feature.name.lower()  # "compartment" / "tad" / ...
-        # 运行时 assert:检查 feature 是否跟 stage 匹配
+        fname = self.feature.name.lower()
         expected = _EXPECTED_FEATURE_NAMES.get(self.stage)
         if expected is None:
             raise ValueError(f"Stage {self.stage} (x 查表) 待 T-9.3 后续扩展")
@@ -282,7 +245,6 @@ class FeaturePath:
                 f"feature '{fname}' 与 stage '{self.stage.name}' 不匹配。"
                 f"Stage {self.stage.name} 支持: {sorted(expected)}"
             )
-        # 查表(全部用 string key,无 enum 互转问题)
         mapping = _STAGE_TO_X_MAP[self.stage]
         return mapping[fname]
     
@@ -322,10 +284,6 @@ class FeaturePath:
         return f"{self.subdir}/{make_filename(int(self.stage), sub, file_feature, qualifiers, ext)}"
 
 
-# =============================================================================
-# 动态 sub 注册器(高级用法)
-# =============================================================================
-
 class SubstepRegistry:
     """
     动态追踪某目录内"下一个可用 sub 编号"
@@ -355,10 +313,6 @@ class SubstepRegistry:
                 max_y = max(max_y, int(parts[1]))
         return max_y + 1 if max_y > 0 else 1
 
-
-# =============================================================================
-# 函数签名反射(高级用法)
-# =============================================================================
 
 def extract_qualifiers(func, locals_dict: dict) -> dict:
     """
@@ -391,16 +345,6 @@ def extract_qualifiers(func, locals_dict: dict) -> dict:
             result[name] = str(value)
     return result
 
-
-# =============================================================================
-# PathBuilder Protocol(扩展性)
-# =============================================================================
-
-# =============================================================================
-# 便捷 Helper 函数(for 8_1 等 Example 快速使用)
-# 每个 helper = 组合 StagePath + FeaturePath + make_filename,暴露业务友好的 dict API
-# 用法: from cfizz.io.paths import compartment, tad, loop
-# =============================================================================
 
 def cooler_basename(path) -> str:
     """Keep the historical first filename field, stripping any Cooler group."""

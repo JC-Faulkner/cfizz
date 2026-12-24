@@ -24,11 +24,9 @@ from pathlib import Path
 from typing import List, Dict, Optional, Any
 import warnings
 
-# 设置numpy的警告过滤器
 warnings.filterwarnings('ignore', category=RuntimeWarning, message='invalid value encountered in divide')
 warnings.filterwarnings('ignore', category=RuntimeWarning, message='divide by zero encountered in log2')
 
-# === 从 cfizz 复制 import ===
 from cfizz.viz.layout import (
     setup_plot_style,
     setup_axes,
@@ -138,19 +136,17 @@ def plot_saddle(
     返回:
         dict: 包含所有子图对象的字典
     """
-    # 设置绘图风格
     setup_plot_style()
     
     track_value_col = track.columns[3]
     track_values = track[track_value_col].values
 
-    #将EV1，舍弃极大极小的2.5%数据之后，排序分组，将连续的数据转化成离散的，其实就是给全基因组排了个序。
+    # Use the same quantile limits as calculate_saddle_matrix.
     digitized_track, binedges = cooltools.digitize(
         track, n_bins, qrange=(0.075, 0.975)
     )
     print(digitized_track)
     print(binedges)
-    # ###第一行确保我们只使用有效的分组数据;第二行计算每个分组的中心值，这些值后续会用于：# 绘制鞍形图的坐标轴 # 计算不同分组之间的相互作用频率 # 帮助解释鞍形图中的模式
     x = digitized_track[digitized_track.columns[3]].values.astype(int).copy()
     x = x[(x > -1) & (x < len(binedges) + 1)]
 
@@ -203,7 +199,6 @@ def plot_saddle(
     else:
         raise ValueError("Only linear and log color scaling is supported")
 
-    # 设置热图
     grid["ax_heatmap"] = ax = plt.subplot(gs[4])
     heatmap_kws_default = dict(cmap="coolwarm", rasterized=True)
     heatmap_kws = merge(
@@ -214,7 +209,6 @@ def plot_saddle(
     ax.set_yticks([])
     ax.set_aspect('equal')
 
-    # 设置边缘图
     margin_kws_default = dict(edgecolor=None, facecolor='gray', linewidth=1)
     margin_kws = merge(margin_kws_default, margin_kws if margin_kws is not None else {})
 
@@ -291,7 +285,6 @@ def calculate_saddle_matrix(
     返回:
         tuple: (interaction_sum, interaction_count) 相互作用总和矩阵和计数矩阵
     """
-    # 计算期望值
     if contact_type not in ("cis", "trans"):
         raise ValueError("contact_type must be cis or trans")
     expected = cooltools.expected_cis if contact_type == "cis" else cooltools.expected_trans
@@ -301,14 +294,13 @@ def calculate_saddle_matrix(
         nproc=nproc
     )
     
-    # 计算鞍形矩阵
     interaction_sum, interaction_count = cooltools.saddle(
         clr,
         cvd,
         track,
         contact_type,
         n_bins=n_bins,
-        qrange=(0.075, 0.975),  # 默认参数
+        qrange=(0.075, 0.975),
         view_df=view_df
     )
     
@@ -318,8 +310,8 @@ def calculate_saddle_matrix(
 def calculate_saddle_layout(
     n_plots: int = 1,
     heatmap_size: float = 4.0,  # 热图尺寸（厘米）
-    n_cols: int = None,  # 列数，如果为None则自动计算
-    n_rows: int = None,  # 行数，如果为None则自动计算
+    n_cols: int = None,
+    n_rows: int = None,
 ) -> dict:
     """
     计算鞍形图的布局参数
@@ -333,60 +325,43 @@ def calculate_saddle_layout(
     返回:
         dict: 包含布局参数的字典
     """
-    # 1. 计算所有绝对尺寸（单位：厘米）
-    # 热图尺寸
     heatmap_height = heatmap_size
     heatmap_width = heatmap_size
     
-    # 柱状图尺寸（热图尺寸的0.15）
     bar_size = heatmap_size * 0.15
     
-    # 子图间隔（热图尺寸的0.05）
     gap = heatmap_size * 0.05
     
-    # 颜色条尺寸
-    colorbar_width = heatmap_size * 0.05  # 颜色条宽度为热图边长的5%
+    colorbar_width = heatmap_size * 0.05
     
-    # 边距计算
-    margin_left = heatmap_size * 0.2  # 左侧边距
-    margin_right = heatmap_size * 0.4  # 右侧边距
+    margin_left = heatmap_size * 0.2
+    margin_right = heatmap_size * 0.4
     margin_top = heatmap_size * 0.2  # 顶部边距（包含柱状图高度和间隔）
     
-    # 2. 计算总尺寸
-    # 计算行列数
     if n_cols is None:
-        n_cols = min(8, n_plots)  # 默认最多8列
+        n_cols = min(8, n_plots)
     if n_rows is None:
-        n_rows = (n_plots + n_cols - 1) // n_cols  # 向上取整
+        n_rows = (n_plots + n_cols - 1) // n_cols
     
-    # 计算总宽度
-    # 总宽度 = 左侧边距 + (n_cols-1)个间隔 + n_cols个热图宽度 + 右侧边距
     total_width = margin_left + (n_cols - 1) * gap + n_cols * heatmap_width + margin_right
     
-    # 计算总高度
-    # 总高度 = 顶部边距（0.2） + 热图高度
     total_height = margin_top + heatmap_height
     
-    # 3. 计算相对位置（比例）
-    # 热图区域
     heatmap_width_relative = heatmap_width / total_width
     heatmap_height_relative = heatmap_height / total_height
     
-    # 柱状图区域（分别计算水平和垂直方向的相对尺寸）
-    bar_size_horizontal_relative = bar_size / total_width  # 左侧柱状图的相对宽度
-    bar_size_vertical_relative = bar_size / total_height   # 顶部柱状图的相对高度
+    bar_size_horizontal_relative = bar_size / total_width
+    bar_size_vertical_relative = bar_size / total_height
     
-    # 边距和间隔
     margin_left_relative = margin_left / total_width
     margin_right_relative = margin_right / total_width
     margin_top_relative = margin_top / total_height
     gap_relative = gap / total_width
     
-    # 颜色条位置（放在最后一个子图的右侧）
     colorbar_left = (margin_left + n_cols * heatmap_width + n_cols * gap) / total_width
     colorbar_width_relative = colorbar_width / total_width
     
-    # 4. 转换为英寸（用于matplotlib）
+    # Matplotlib expects figure dimensions in inches.
     cm_to_inch = 1/2.54
     fig_width = total_width * cm_to_inch
     fig_height = total_height * cm_to_inch
@@ -408,8 +383,8 @@ def calculate_saddle_layout(
         # 相对位置（比例）
         'heatmap_width_relative': heatmap_width_relative,
         'heatmap_height_relative': heatmap_height_relative,
-        'bar_size_horizontal_relative': bar_size_horizontal_relative,  # 左侧柱状图的相对宽度
-        'bar_size_vertical_relative': bar_size_vertical_relative,      # 顶部柱状图的相对高度
+        'bar_size_horizontal_relative': bar_size_horizontal_relative,
+        'bar_size_vertical_relative': bar_size_vertical_relative,
         'margin_left_relative': margin_left_relative,
         'margin_right_relative': margin_right_relative,
         'margin_top_relative': margin_top_relative,
@@ -421,13 +396,11 @@ def calculate_saddle_layout(
         'fig_width': fig_width,
         'fig_height': fig_height,
         
-        # 布局信息
         'n_cols': n_cols,
         'n_rows': n_rows,
         
-        # 子图间距
-        'hspace': gap_relative,  # 水平间距
-        'vspace': gap_relative   # 垂直间距
+        'hspace': gap_relative,
+        'vspace': gap_relative
     }
 
 
@@ -456,19 +429,14 @@ def plot_easy_saddle(
         vmax: 颜色映射最大值
         cmap: 颜色映射
     """
-    # 设置统一的绘图样式
     setup_plot_style()
     
-    # 计算布局参数
     layout = calculate_saddle_layout(heatmap_size=heatmap_size)
     
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # 对saddledata做log2_and_mask处理
     masked_matrix = log2_and_mask(saddledata)
     
-    # 创建主热图区域
     ax_heatmap = fig.add_axes([
         layout['margin_left_relative'],
         0,
@@ -477,10 +445,8 @@ def plot_easy_saddle(
     ])
     
     cmap = setup_ratio_colormap()
-    # 设置颜色映射
     norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
     
-    # 绘制热图
     im = ax_heatmap.imshow(
         masked_matrix,
         cmap=cmap,
@@ -494,7 +460,6 @@ def plot_easy_saddle(
     n = len(masked_matrix)
     x = np.linspace(0, 1, n)
     
-    # Y轴边缘图（左侧）
     ax_margin_y = fig.add_axes([
         0,
         0,
@@ -507,7 +472,6 @@ def plot_easy_saddle(
     ax_margin_y.text(0.5, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black',rotation=90)
     _, _, _, _ = setup_axes(ax_margin_y)
     
-    # X轴边缘图（顶部）
     ax_margin_x = fig.add_axes([
         layout['margin_left_relative'],
         layout['heatmap_height_relative'] + layout['gap_relative'],
@@ -520,7 +484,6 @@ def plot_easy_saddle(
     ax_margin_x.text(0.8, 0.5, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black')
     _, _, _, _ = setup_axes(ax_margin_x)
     
-    # 设置颜色条
     setup_diff_colorbar(
         fig=fig,
         sc=im,
@@ -537,7 +500,6 @@ def plot_easy_saddle(
         label_fontsize=5
     )
     
-    # 保存图形
     if output_file:
         save_figure_multi_format(fig, output_file, dpi=300, formats=['png', 'svg'])
 
@@ -570,7 +532,6 @@ def process_saddle_sample(args):
     """
     cool_file, eigenvector_file, sample_name, idx, cache_dir, n_bins, contact_type, nproc = args
     try:
-        # 创建缓存目录
         cache_dir = Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
         
@@ -639,7 +600,6 @@ def plot_multi_saddle(
         n_cols: 列数，如果为None则自动计算
         n_rows: 行数，如果为None则自动计算
     """
-    # 设置布局
     n_samples = len(results)
     layout = calculate_saddle_layout(
         n_plots=n_samples,
@@ -648,28 +608,21 @@ def plot_multi_saddle(
         n_rows=n_rows
     )
     
-    # 创建图形
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    # 设置统一的绘图样式
     setup_plot_style()
     
-    # 创建颜色映射
     cmap = setup_ratio_colormap()
     
-    # 绘制所有样品的saddle图
-    last_sc = None  # 用于存储最后一个子图的sc对象
+    last_sc = None
     for result in results:
         if result['status'] == 'success':
             idx = result['idx']
             sample_name = result['sample_name']
             
-            # 计算子图位置
-            # 水平位置 = 左侧边距 + idx * (热图宽度 + 间隔)
             left = layout['margin_left_relative'] + idx * (layout['heatmap_width_relative'] + layout['gap_relative'])
             bottom = 0
             
-            # 热图区域
             ax_heatmap = fig.add_axes([
                 left,
                 bottom,
@@ -677,22 +630,18 @@ def plot_multi_saddle(
                 layout['heatmap_height_relative']
             ])
             
-            # 绘制热图
             masked_matrix = log2_and_mask(result['saddledata'])
             norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
             sc = ax_heatmap.imshow(masked_matrix, cmap=cmap, aspect='auto', interpolation='none', norm=norm)
-            last_sc = sc  # 更新最后一个sc对象
+            last_sc = sc
             
-            # 设置坐标轴
             setup_axes(ax_heatmap)
             
-            # 添加样本名称
             ax_heatmap.text(0.5, -0.02, sample_name, 
                           transform=ax_heatmap.transAxes, ha='center', va='top', fontsize=5)
             
             # 只在第一个子图添加柱状图
             if idx == 0:
-                # Y轴边缘图（左侧）
                 ax_margin_y = fig.add_axes([
                     0,
                     0,
@@ -706,10 +655,9 @@ def plot_multi_saddle(
                 ax_margin_y.text(0.2, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black', rotation=90)
                 setup_axes(ax_margin_y)
                 
-                # X轴边缘图（顶部）
                 ax_margin_x = fig.add_axes([
                     left,
-                    layout['heatmap_height_relative'] + layout['gap_relative'],  # 添加间隔
+                    layout['heatmap_height_relative'] + layout['gap_relative'],
                     layout['heatmap_width_relative'],
                     layout['bar_size_vertical_relative']
                 ])
@@ -719,7 +667,6 @@ def plot_multi_saddle(
                 ax_margin_x.text(0.8, 0.2, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black')
                 setup_axes(ax_margin_x)
     
-    # 添加颜色条（只在最后一个子图添加）
     if last_sc is not None:
         setup_diff_colorbar(
             fig=fig,
@@ -737,7 +684,6 @@ def plot_multi_saddle(
             label_fontsize=5
         )
     
-    # 保存图片（多格式）
     save_figure_multi_format(fig, output_prefix, dpi=300, formats=['png', 'svg'])
 
 
@@ -780,25 +726,19 @@ def generate_multi_saddle(
     """
     from concurrent.futures import ProcessPoolExecutor
     
-    # 确保输出目录存在
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # 生成输出文件名
     output_prefix = output_dir / "multi_saddle_plot"
     
-    # 准备并行处理参数
     args = [(cool_file, eigenvector_file, sample_name, idx, cache_dir, n_bins, contact_type, nproc) 
             for idx, (cool_file, eigenvector_file, sample_name) in enumerate(zip(cool_files, eigenvector_files, sample_names))]
     
-    # 并行处理所有样本
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         results = list(executor.map(process_saddle_sample, args))
     
-    # 按原始顺序排序结果
     results.sort(key=lambda x: x['idx'])
     
-    # 使用新的可视化函数
     plot_multi_saddle(
         results=results,
         output_prefix=str(output_prefix),
@@ -809,7 +749,6 @@ def generate_multi_saddle(
         n_rows=n_rows
     )
     
-    # 返回处理结果
     return {
         'status': 'success',
         'output_prefix': str(output_prefix),
@@ -848,19 +787,16 @@ def generate_single_saddle(
     Returns:
         Dict[str, Any]: 处理结果字典
     """
-    # 创建输出目录
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # 生成输出文件名
     output_file = output_dir / f"{sample_name}_saddle_plot"
     
-    # 处理单个样本
     result = process_saddle_sample((
         cool_file,
         eigenvector_file,
         sample_name,
-        0,  # idx
+        0,
         cache_dir,
         n_bins,
         contact_type,
@@ -868,7 +804,6 @@ def generate_single_saddle(
     ))
     
     if result['status'] == 'success':
-        # 绘制鞍形图
         plot_easy_saddle(
             saddledata=result['saddledata'],
             title=sample_name,

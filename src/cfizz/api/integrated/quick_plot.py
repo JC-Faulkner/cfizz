@@ -37,7 +37,7 @@ def quick_plot_integrated(
     track_colors: Optional[List[str]] = None,
     track_names: Optional[List[str]] = None,
     min_value: Optional[List[float]] = None,
-    max_value: Optional[List[float]] = None,   # T-7.4 新加(跟 min_value 对称)
+    max_value: Optional[List[float]] = None,
     **kwargs
 ) -> None:
     """
@@ -101,13 +101,11 @@ def quick_plot_integrated(
     min_value : List[float], optional
         Minimum y-axis values.
     """
-    # 1. Validate required parameters
     if region is None:
         raise ValueError("region is required")
     if output is None:
         raise ValueError("output is required")
 
-    # 2. Process Hi-C parameters
     hics_files = None
     extracted_hic_cmaps = []
     extracted_triangle_ratios = []
@@ -191,11 +189,9 @@ def quick_plot_integrated(
     else:
         raise ValueError("hics, hic, or hic_file parameter is required")
 
-    # Validate Hi-C file paths
     if not hics_files or hics_files[0] is None:
         raise ValueError("Hi-C file path cannot be empty")
 
-    # 3. Process tracks dict format vs traditional format
     all_kwargs = dict(kwargs)
     tracks_kwargs = None
 
@@ -204,11 +200,10 @@ def quick_plot_integrated(
         track_files_out = [t['file'] for t in tracks]
         n_tracks = len(tracks)
 
-        # Extract parameters
         extracted_colors = []
         extracted_names = []
         extracted_min_values = []
-        extracted_max_values = []    # T-7.4 新加
+        extracted_max_values = []
         extracted_heights = []
         tracks_kwargs = []
 
@@ -217,9 +212,7 @@ def quick_plot_integrated(
                 extracted_colors.append(t['color'])
             if 'name' in t:
                 extracted_names.append(t['name'])
-            # T-7.8 fix: 总是 append(用 None 占位),保持 idx 跟 track_files 一致
-            # - GTF/BED track 没 min_value/max_value 字段,改前会被 skip 导致 idx 错位
-            # - 改后用 None 占位,后续 _plot_tracks L367-368 走 tk.get 兜底逻辑
+            # Keep placeholders aligned with track_files when a track has no limits.
             extracted_min_values.append(t.get('min_value', None))
             extracted_max_values.append(t.get('max_value', None))
             if 'height_cm' in t:
@@ -231,7 +224,6 @@ def quick_plot_integrated(
                     track_kwargs[key] = value
             tracks_kwargs.append(track_kwargs)
 
-        # Use extracted parameters
         if track_colors is None and extracted_colors:
             track_colors = extracted_colors
         if track_names is None and extracted_names:
@@ -252,13 +244,11 @@ def quick_plot_integrated(
         track_files_out = []
         n_tracks = 0
 
-    # 4. Validate track count
     if len(track_files_out) != n_tracks:
         raise ValueError(
             f"Number of track files ({len(track_files_out)}) must match n_tracks ({n_tracks})"
         )
 
-    # 5. Set default track heights
     if track_heights_cm is None:
         track_heights_cm = [1.0] * n_tracks
     elif len(track_heights_cm) != n_tracks:
@@ -266,7 +256,6 @@ def quick_plot_integrated(
             f"Length of track_heights_cm ({len(track_heights_cm)}) must match n_tracks ({n_tracks})"
         )
 
-    # 6. Calculate layout
     n_hics = len(hics_files)
     triangle_ratio_for_layout = extracted_triangle_ratios[0] if extracted_triangle_ratios else triangle_ratio
 
@@ -282,7 +271,6 @@ def quick_plot_integrated(
         hic_gap_cm=0.1
     )
 
-    # 7. Create visualization
     HeatmapTracks.plot(
         hic_file=hics_files[0],
         track_files=track_files_out,
@@ -298,7 +286,7 @@ def quick_plot_integrated(
         track_colors=track_colors,
         track_names=track_names,
         min_value=min_value,
-        max_value=max_value,    # T-7.4 新加
+        max_value=max_value,
         hic_files=hics_files,
         hic_cmaps=extracted_hic_cmaps,
         hic_labels=extracted_hic_names,

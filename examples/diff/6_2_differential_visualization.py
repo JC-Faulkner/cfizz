@@ -16,7 +16,6 @@ hiPSC_var vs hiPSC_nor 差异分析可视化(Compartment + TAD + Loops)
 
 import sys
 import os
-# 脚本位于 cfizz/examples/diff/<name>.py → 上 4 层到 cfizz/
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
@@ -32,7 +31,6 @@ import pandas as pd
 
 warnings.filterwarnings('ignore')
 
-# cfizz imports
 from cfizz.utils.range_utils import (
     calc_smart_union_range,
     calc_anchor_range,
@@ -43,27 +41,20 @@ from cfizz.utils.bedpe_utils import (
     write_single_loop_bedpe,
 )
 
-# viz — 全部用现有的库函数
 from cfizz.io.paths import compartment as compartment_paths
 from cfizz.viz.compartment import plot_multi_compartment, slice_compartment_region
 from cfizz.viz.loop import plot_multi_heatmap_with_loops
 from cfizz.api.integrated.quick_plot import quick_plot_integrated
 from cfizz.api.integrated.heatmap_tracks import GenomeRange
 
-# ============================================================================
-# 路径配置(相对路径)
-# ============================================================================
-
-# 脚本位于 cfizz/examples/diff/<name>.py → 把仓库的 src/ 加入 sys.path
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
 OUTPUT_ROOT = os.path.join(DEMO_DIR, "output")
-# 5_1/5_2/6_x 共用一个 output 目录(6_x 读 5_1/5_2 产物)
 OUTPUT_DIR = os.path.join(OUTPUT_ROOT, "5_1_primary_analysis_template")
 
 SAMPLES = {
-    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),  # 肿瘤
-    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),  # 正常
+    "hiPSC_var": os.path.join(DATA_DIR, "hiPSC_var_chr17.mcool"),
+    "hiPSC_nor": os.path.join(DATA_DIR, "hiPSC_nor_chr17.mcool"),
 }
 
 SAMPLE_DISPLAY_NAMES = None  # 默认 None = 用 sample ID
@@ -80,31 +71,21 @@ COMPARISON = "hiPSC_var--hiPSC_nor"  # 默认比较组(双横线)
 # 5_2 已存的 O/E 矩阵(不重算)
 VIZ_5_2_ROOT = os.path.join(OUTPUT_DIR, "2_visualization/compartment")
 
-# 6_2 产物
 VIZ_ROOT = f"{DIFF_ROOT}/{COMPARISON}/viz"
 
-# === 限制范围:chr17(demo mcool 只含 chr17) ===
 ALLOWED_CHROMS = ['chr17']
 
-# === Compartment 配置 ===
 COMPARTMENT_RESOLUTION = 100000  # 100kb
 COMPARTMENT_HALF_SPAN_BINS = 45  # 上下游各 45 bins(45 × 100kb = 4.5Mb @ 100kb)
 
-# === TAD 配置 ===
 TAD_RESOLUTION = 10000  # 10kb
 TAD_DEFAULT_FLANK_BP = 20 * TAD_RESOLUTION  # 200kb(默认 fallback)
 TAD_WINDOW_MULTS = [5, 10, 50]  # 50kb / 100kb / 500kb
 
-# === Loops 配置 ===
 LOOP_RESOLUTION = 10000  # 10kb
 
-# === 限制每个类型画图数量 ===
 MAX_PER_TYPE = 5
 
-
-# ============================================================================
-# 日志配置
-# ============================================================================
 
 def setup_logging(output_root: str):
     log_dir = Path(output_root) / "logs"
@@ -131,10 +112,6 @@ def setup_logging(output_root: str):
     return logger
 
 
-# ============================================================================
-# 读数据函数(comparison 拼路径,不要用 treatment_control 下划线)
-# ============================================================================
-
 def read_compartment_diff_regions(
     diff_root: str, comparison: str, diff_types, logger
 ) -> pd.DataFrame:
@@ -153,17 +130,14 @@ def read_compartment_diff_regions(
     # 列名: 'compartment_change_hiPSC_var'
     change_col = [c for c in df.columns if 'compartment_change' in c][0]
 
-    # 筛选差异类型
     df = df[df[change_col].isin(diff_types)]
 
-    # 限制 chr17
     df = df[df['chrom'] == 'chr17']
 
     if len(df) == 0:
         logger.warning(f"compartment {diff_types}: 无 chr17 区域")
         return pd.DataFrame()
 
-    # 合并连续区域
     region_groups = []
     for chrom in df['chrom'].unique():
         chrom_data = df[df['chrom'] == chrom].sort_values('start').reset_index(drop=True)
@@ -205,7 +179,7 @@ def read_tad_diff_regions(
     路径用 comparison 拼文件名:
         {comparison.split("--")[0]}_vs_{comparison.split("--")[1]}_boundary_classification_final.tsv
     """
-    t, c = comparison.split('--')  # t='hiPSC_var', c='hiPSC_nor'
+    t, c = comparison.split('--')
     tad_dir = Path(diff_root) / comparison / 'tad_boundary' / f'{window_mult}b'
     f1 = tad_dir / f'{t}_vs_{c}_boundary_classification_final.tsv'
     f2 = tad_dir / f'{c}_vs_{t}_boundary_classification_final.tsv'
@@ -274,7 +248,7 @@ def read_loop_diff_regions(
         gain:  1_1_{treatment}_unique_loops.tsv
         lost:  1_1_{control}_unique_loops_vs_{treatment}.tsv
     """
-    t, c = comparison.split('--')  # t='hiPSC_var', c='hiPSC_nor'
+    t, c = comparison.split('--')
     loops_dir = Path(diff_root) / comparison / 'loops'
     dfs = []
     for diff_type in diff_types:
@@ -301,10 +275,6 @@ def read_loop_diff_regions(
     return all_df
 
 
-# ============================================================================
-# 绘图函数(照搬 5_2 compartment 逻辑,其余用库函数)
-# ============================================================================
-
 def plot_compartment_diff_region(
     row: pd.Series,
     comparison: str, output_dir, logger
@@ -316,14 +286,13 @@ def plot_compartment_diff_region(
         row: 来自 read_compartment_diff_regions 的 1 行
              至少含 chrom / center / region_start / region_end
     """
-    # 1. 从 row 拿 center 并扩展上下游各 25 bins(修 9 格 bug)
     center_bp = int(row['center'])
     chrom = str(row['chrom'])
     change_type = str(row['change_type'])
     start, end = calc_symmetric_range(
         center_bp,
-        half_span_bins=COMPARTMENT_HALF_SPAN_BINS,  # 25
-        resolution=COMPARTMENT_RESOLUTION,           # 100000
+        half_span_bins=COMPARTMENT_HALF_SPAN_BINS,
+        resolution=COMPARTMENT_RESOLUTION,
     )
 
     region_safe = f"{chrom}_{start}_{end}".replace(":", "_")
@@ -359,7 +328,6 @@ def plot_compartment_diff_region(
             chrom=chrom, group_name=change_type,
         )
 
-        # 5. 找输出文件
         for ext in ['.png', '.svg']:
             output_file = Path(f"{output_prefix}{ext}")
             if output_file.exists():
@@ -395,10 +363,9 @@ def plot_tad_diff_region(
     logger.info(f"  TAD: {chrom}:{start}-{end} ({label})")
 
     try:
-        # 构建 hics 列表(照搬 5_2 L290-305 multi 代码)
         hics = []
         for idx, (sample_internal, mcool_path) in enumerate(SAMPLES.items()):
-            basename = Path(mcool_path).stem  # 'hiPSC_var_chr17'
+            basename = Path(mcool_path).stem
             insulation_path = (
                 f"{OUTPUT_DIR}/1_computation/tad/{sample_internal}/"
                 f"1_0.{basename}.{resolution}.insulation.tsv"
@@ -487,10 +454,6 @@ def plot_loop_diff_region(row: pd.Series, output_dir, logger):
         return None
 
 
-# ============================================================================
-# 主函数
-# ============================================================================
-
 def main():
     parser = argparse.ArgumentParser(description="hiPSC_var vs hiPSC_nor 差异分析可视化")
     parser.add_argument('--diff_root', type=str, default=DIFF_ROOT)
@@ -522,7 +485,6 @@ def main():
     print(f"输出: {args.output_root}")
     print(f"{'='*70}")
 
-    # 1. Compartment
     logger.info("=" * 60)
     logger.info("1. Compartment 差异可视化")
     logger.info("=" * 60)
@@ -542,7 +504,6 @@ def main():
                 logger=logger,
             )
 
-    # 2. TAD(3 窗口)
     logger.info("=" * 60)
     logger.info("2. TAD 边界差异可视化")
     logger.info("=" * 60)
@@ -568,7 +529,6 @@ def main():
                     logger=logger,
                 )
 
-    # 3. Loops
     logger.info("=" * 60)
     logger.info("3. Loops 差异可视化")
     logger.info("=" * 60)

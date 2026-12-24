@@ -21,10 +21,6 @@ from pathlib import Path
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 
-# =============================================================================
-# Boundary identification
-# =============================================================================
-
 def identify_boundaries(
     insulation_df: pd.DataFrame,
     window_size: int,
@@ -60,14 +56,11 @@ def identify_boundaries(
     >>> from hicviz.core.tads import identify_boundaries
     >>> # Equivalent to hicviz's identify_boundaries()
     """
-    # Use is_boundary column from cooltools (most reliable)
     is_boundary_col = f'is_boundary_{window_size}'
 
     if is_boundary_col not in insulation_df.columns:
-        # Try boundary_strength column
         strength_col = f'boundary_strength_{window_size}'
         if strength_col in insulation_df.columns:
-            # Use threshold method on boundary strength
             strength_values = insulation_df[strength_col].dropna().values
             if len(strength_values) > 0:
                 from skimage.filters import threshold_li, threshold_otsu
@@ -80,7 +73,6 @@ def identify_boundaries(
         raise ValueError(f"Neither '{is_boundary_col}' nor 'boundary_strength_{window_size}' found in insulation_df. "
                         f"Available columns: {insulation_df.columns.tolist()}")
 
-    # Filter by is_boundary column
     boundaries = insulation_df[insulation_df[is_boundary_col]].copy()
 
     return boundaries
@@ -111,12 +103,10 @@ def identify_boundaries_simple(
     pd.DataFrame
         Boundaries DataFrame
     """
-    # Try is_boundary first
     is_boundary_col = f'is_boundary_{window_size}'
     if is_boundary_col in insulation_df.columns:
         return insulation_df[insulation_df[is_boundary_col]].copy()
 
-    # Fall back to boundary_strength
     strength_col = f'boundary_strength_{window_size}'
     if strength_col in insulation_df.columns:
         boundaries = insulation_df[insulation_df[strength_col] >= threshold].copy()
@@ -124,10 +114,6 @@ def identify_boundaries_simple(
 
     raise ValueError(f"Neither '{is_boundary_col}' nor '{strength_col}' found")
 
-
-# =============================================================================
-# TAD extraction
-# =============================================================================
 
 def extract_tads(
     insulation_df: pd.DataFrame,
@@ -165,24 +151,20 @@ def extract_tads(
     """
     import bioframe
 
-    # Get the is_boundary column name
     is_boundary_col = f'is_boundary_{window_size}'
 
     if is_boundary_col not in insulation_df.columns:
         raise ValueError(f"Column '{is_boundary_col}' not found in insulation_df. "
                         f"Available columns: {insulation_df.columns.tolist()}")
 
-    # Filter for non-boundary regions
+    # A TAD is a run of adjacent non-boundary bins.
     non_boundary = insulation_df[insulation_df[is_boundary_col] == False].copy()
 
-    # Use bioframe.merge to merge adjacent non-boundary regions
     if len(non_boundary) == 0:
         return pd.DataFrame(columns=['chrom', 'start', 'end'])
 
-    # Merge regions
     tads = bioframe.merge(non_boundary[['chrom', 'start', 'end']])
 
-    # Filter by maximum length
     tad_lengths = tads['end'] - tads['start']
     tads = tads[tad_lengths <= max_tad_length].reset_index(drop=True)
 
@@ -227,10 +209,6 @@ def calculate_tad_statistics(
 
 
 
-# =============================================================================
-# Wrapper functions (for compatibility)
-# =============================================================================
-
 def calculate_insulation(
     matrix: np.ndarray,
     window_sizes: List[int] = [5, 10, 20]
@@ -266,10 +244,7 @@ def call_tads(boundaries, matrix, resolution, min_tad_size=5, max_tad_size=100):
     )
 
 
-# =============================================================================
-# TAD Differential Analysis Functions (移植自 script/a_5_tad_diff.py)
-# Source: a_5 L42, L119, L226, L340, L401, L430, L454, L467, L523, L559
-# =============================================================================
+# Differential boundary analysis
 
 from pathlib import Path
 from scipy.spatial import KDTree
@@ -278,14 +253,12 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-# 配色方案 (a_5 L76-79)
 TAD_COLORS = {
     'Stable_boundary': '#264653',
     'Boundary_shift': '#299D92',
     'Unique_boundary': '#E66F51'
 }
 
-# 窗口倍数 (a_5 L42)
 WINDOW_MULTIPLES = [50, 10, 5]
 
 plt.rcParams['font.family'] = 'Arial'
@@ -300,7 +273,6 @@ def get_actual_window(window_mult: int, resolution: int = 10000) -> int:
 def create_tad_annotation_fast(tad_file: str, chrom_sizes_file: str, output_file: str, bin_size: int = 10000):
     """
     创建全基因组指定大小bin注释文件。
-    Source: a_5 L119
     
     Parameters
     ----------
@@ -386,7 +358,6 @@ def create_tad_annotation_fast(tad_file: str, chrom_sizes_file: str, output_file
 def calculate_boundary_context(boundaries: pd.DataFrame) -> pd.DataFrame:
     """
     计算边界上下文信息。
-    Source: a_5 L226
     
     Parameters
     ----------
@@ -440,7 +411,6 @@ def generate_dual_direction_pairing(boundaries1: pd.DataFrame, boundaries2: pd.D
                                      logger: logging.Logger) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
     生成双向配对文件。
-    Source: a_5 L340
     
     核心函数，使用KDTree双向配对。
     
@@ -518,7 +488,6 @@ def generate_final_classification(paired_df: pd.DataFrame, sample1_name: str, sa
                                    output_file: str, logger: logging.Logger) -> Tuple[pd.DataFrame, pd.Series]:
     """
     生成最终分类文件。
-    Source: a_5 L401
     
     分类: Stable_boundary / Boundary_shift / Unique_boundary
     """
@@ -548,7 +517,7 @@ def generate_final_classification(paired_df: pd.DataFrame, sample1_name: str, sa
 
 def save_plot_data_tad(paired_df1_final: pd.DataFrame, paired_df2_final: pd.DataFrame,
                        treatment: str, control: str, output_path: Path, logger: logging.Logger) -> Path:
-    """保存TAD绘图专用数据文件。Source: a_5 L430"""
+    """保存 TAD 绘图数据。"""
     def get_stats(df, view_name):
         total = len(df)
         stats = {'view': view_name, 'total': total}
@@ -570,7 +539,7 @@ def save_plot_data_tad(paired_df1_final: pd.DataFrame, paired_df2_final: pd.Data
 
 
 def load_plot_data_tad(plot_data_file: Path, logger: logging.Logger) -> pd.DataFrame:
-    """加载TAD绘图数据。Source: a_5 L454"""
+    """加载 TAD 绘图数据。"""
     logger.info(f"读取绘图数据: {plot_data_file}")
     
     if not plot_data_file.exists():
@@ -586,7 +555,6 @@ def plot_tad_stacked_bar(plot_data: pd.DataFrame, comparison: str, window_mult: 
                           output_dir: Path, logger: logging.Logger) -> None:
     """
     绘制TAD边界分类堆积柱状图。
-    Source: a_5 L467
     """
     logger.info(f"\n生成 {comparison} ({window_mult}b) 堆积柱状图...")
     
@@ -646,7 +614,6 @@ def generate_analysis_report_tad(paired_df1_final: pd.DataFrame, paired_df2_fina
                                   output_path: Path, logger: logging.Logger) -> None:
     """
     生成TAD分析报告。
-    Source: a_5 L523
     
     注意: 用户明确不写.md报告，此函数保留但可能不调用。
     """
@@ -671,7 +638,6 @@ def analyze_single_comparison_window(comparison: str, window_mult: int, output_r
                                      treatment_name: str = None, control_name: str = None) -> None:
     """
     分析单个比较组的单个窗口。
-    Source: a_5 L559
     
     主流程函数。
     """
@@ -773,10 +739,6 @@ def analyze_single_comparison_window(comparison: str, window_mult: int, output_r
         raise
 
 
-# =============================================================================
-# Complete pipeline
-# =============================================================================
-
 def process_tads(
     cooler_path: str,
     resolution: int,
@@ -840,10 +802,8 @@ def process_tads(
     """
     from cfizz.io.insulation import compute_insulation_from_cooler
 
-    # Create output directory
     os.makedirs(output_dir, exist_ok=True)
 
-    # Get sample name from file
     from cfizz.io.paths import cooler_basename
     basename = cooler_basename(cooler_path)
 
@@ -852,7 +812,6 @@ def process_tads(
         print(f"  Resolution: {resolution} bp")
         print(f"  Windows: {[w//1000 for w in windows]}kb")
 
-    # Step 1: Compute insulation scores
     if verbose:
         print("  Computing insulation scores...")
 
@@ -864,7 +823,6 @@ def process_tads(
         verbose=verbose
     )
 
-    # Save insulation scores
     insulation_file = os.path.join(
         output_dir,
         f"1_0.{basename}.{resolution}.insulation.tsv"
@@ -874,7 +832,6 @@ def process_tads(
     if verbose:
         print(f"    Saved: {insulation_file}")
 
-    # Step 2 & 3: Process each window
     boundaries_dict = {}
     tads_dict = {}
 
@@ -884,7 +841,6 @@ def process_tads(
         if verbose:
             print(f"  Processing {window_str}...")
 
-        # Identify boundaries
         boundaries = identify_boundaries(
             insulation_df,
             window_size,
@@ -892,7 +848,6 @@ def process_tads(
         )
         boundaries_dict[window_size] = boundaries
 
-        # Extract TADs
         tads = extract_tads(
             insulation_df,
             window_size,
@@ -900,14 +855,12 @@ def process_tads(
         )
         tads_dict[window_size] = tads
 
-        # Save boundaries
         boundaries_file = os.path.join(
             output_dir,
             f"2_0.{basename}.{resolution}.{window_str}.boundaries.tsv"
         )
         boundaries.to_csv(boundaries_file, index=False, sep='\t')
 
-        # Save TADs
         tads_file = os.path.join(
             output_dir,
             f"2_1.{basename}.{resolution}.{window_str}.tads.tsv"

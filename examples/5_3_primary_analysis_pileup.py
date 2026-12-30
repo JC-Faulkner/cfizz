@@ -25,6 +25,7 @@ import time
 
 import matplotlib
 matplotlib.use('Agg')
+from cfizz.io.identifiers import read_chromosome
 from cfizz.io.paths import cooler_basename, loop as loop_paths, tad as tad_paths
 
 
@@ -197,7 +198,7 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
                 results.append((sample_name, 'error', 0))
                 continue
 
-            boundaries = pd.read_csv(boundaries_path, sep='\t')
+            boundaries = pd.read_csv(boundaries_path, sep='\t', converters={'chrom': read_chromosome})
             valid_boundaries.append(boundaries)
             valid_mcool.append(mcool_path)
             valid_names.append(sample_name)
@@ -298,7 +299,7 @@ def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
             results.append((sample_name, 'error', 0))
             continue
         valid_mcools.append(mcool_path)
-        valid_bd.append(pd.read_csv(boundaries_path, sep='\t'))
+        valid_bd.append(pd.read_csv(boundaries_path, sep='\t', converters={'chrom': read_chromosome}))
         valid_names.append(sample_name)
 
     if not valid_mcools:

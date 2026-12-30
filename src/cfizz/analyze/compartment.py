@@ -44,6 +44,8 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import eigh
 
+from cfizz.io.identifiers import read_chromosome
+
 # Cytoband annotations
 
 CYTOBAND_FILENAME = "hg38.cytoBand.ideo.txt.gz"
@@ -1271,15 +1273,14 @@ def load_compartment_data(file_path: str, logger: logging.Logger) -> pd.DataFram
     logger.info(f"正在读取文件: {file_path}")
 
     try:
-        df = pd.read_csv(file_path, sep='\t')
-
+        header = pd.read_csv(file_path, sep='\t', nrows=0).columns
         expected_cols = {'chrom', 'start', 'end', 'E1'}
-        actual_cols = set(df.columns)
+        actual_cols = set(header)
+        col_mapping = {}
 
         if not expected_cols.issubset(actual_cols):
             logger.warning(f"列名不匹配。期望: {expected_cols}, 实际: {actual_cols}")
-            col_mapping = {}
-            for col in actual_cols:
+            for col in header:
                 col_lower = col.lower()
                 if 'chr' in col_lower or 'chrom' in col_lower:
                     col_mapping[col] = 'chrom'
@@ -1290,8 +1291,10 @@ def load_compartment_data(file_path: str, logger: logging.Logger) -> pd.DataFram
                 elif 'e1' in col_lower:
                     col_mapping[col] = 'E1'
 
-            if col_mapping:
-                df = df.rename(columns=col_mapping)
+        converters = {
+            col: read_chromosome for col in header if col_mapping.get(col, col) == 'chrom'
+        }
+        df = pd.read_csv(file_path, sep='\t', converters=converters).rename(columns=col_mapping)
 
         df['E1'] = pd.to_numeric(df['E1'], errors='coerce')
         df_clean = df[np.isfinite(df['E1'])].copy()
@@ -1324,6 +1327,7 @@ def calculate_compartment_diff(
     计算两个样本间的E1差异，逐bin AB状态对比。
 
     按 chrom、start、end 匹配共有区间。任一样本未定向时，保留 E1 差值，状态记为 Unassigned。
+    每个样本的有效坐标必须唯一。
 
     Parameters
     ----------
@@ -1347,9 +1351,12 @@ def calculate_compartment_diff(
 
     df_control = df_control.rename(columns={'compartment': 'compartment_control'})
     df_treatment = df_treatment.rename(columns={'compartment': f'compartment_{treatment_name}'})
-    merged = pd.merge(df_control, df_treatment, on=['chrom', 'start', 'end'],
-                      suffixes=('_control', f'_{treatment_name}'),
-                      how='inner')
+    coordinates = ['chrom', 'start', 'end']
+    merged = pd.merge(
+        df_control.dropna(subset=coordinates), df_treatment.dropna(subset=coordinates),
+        on=coordinates, suffixes=('_control', f'_{treatment_name}'), how='inner',
+        validate='one_to_one',
+    )
 
     if len(merged) == 0:
         logger.warning(f"  -> 警告: 没有找到匹配的坐标区域")
@@ -1476,7 +1483,7 @@ def load_plot_data(plot_data_file: Path, logger: logging.Logger) -> pd.DataFrame
     if not plot_data_file.exists():
         raise FileNotFoundError(f"绘图数据文件不存在: {plot_data_file}\n请先运行 'compute' 或 'all' 模式生成数据")
 
-    df = pd.read_csv(plot_data_file, sep='\t')
+    df = pd.read_csv(plot_data_file, sep='\t', converters={'chrom': read_chromosome})
     logger.info(f"  -> 数据行数: {len(df)}")
 
     return df

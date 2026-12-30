@@ -17,6 +17,7 @@ import warnings
 import os
 from pathlib import Path
 from .cooler import open_cooler
+from .identifiers import read_chromosome
 
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
@@ -387,9 +388,12 @@ def read_insulation_scores(
     ...     end=110_000_000
     ... )
     """
-    coordinates = {'chrom': str, 'start': 'int64', 'end': 'int64'}
-    df = pd.read_csv(file_path, sep='\t', dtype=coordinates)
-    missing = coordinates.keys() - df.columns
+    coordinates = ['chrom', 'start', 'end']
+    df = pd.read_csv(
+        file_path, sep='\t', dtype={'start': 'int64', 'end': 'int64'},
+        converters={'chrom': read_chromosome},
+    )
+    missing = set(coordinates) - set(df.columns)
     if missing:
         missing_columns = ', '.join(sorted(missing))
         raise ValueError(f"Insulation file {file_path} is missing columns {missing_columns}.")
@@ -411,7 +415,7 @@ def read_insulation_scores(
     if require_boundaries and boundary_col is None:
         raise ValueError(f"Insulation file {file_path} has no boundary flags for window {windows} bp.")
 
-    result = df[list(coordinates)].copy()
+    result = df[coordinates].copy()
     result['insulation_score'] = pd.to_numeric(df[score_col])
     result['is_boundary'] = False
     if boundary_col is not None:
@@ -448,7 +452,7 @@ def read_insulation_from_file(file_path: str) -> pd.DataFrame:
     pd.DataFrame
         Insulation scores DataFrame
     """
-    return pd.read_csv(file_path, sep='\t')
+    return pd.read_csv(file_path, sep='\t', converters={'chrom': read_chromosome})
 
 
 def get_available_chroms(cooler_path: str, resolution: int) -> list:

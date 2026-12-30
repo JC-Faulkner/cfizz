@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
+from ..io.identifiers import read_chromosome
+
 
 def _encode(value):
     return value.item() if isinstance(value, np.generic) else str(value)
@@ -36,7 +38,8 @@ def load_exports(directory, suffix, parameters, bins):
         table = pd.read_csv(
             io.BytesIO(vectors), sep="\t", float_precision="round_trip",
             usecols=axis + components + labels, keep_default_na=False,
-            dtype={"chrom": str, **dict.fromkeys(components, float)},
+            converters={"chrom": read_chromosome},
+            dtype=dict.fromkeys(components, float),
             na_values={c: [""] for c in components},
         )
         positions = pd.MultiIndex.from_frame(bins[axis]).get_indexer(

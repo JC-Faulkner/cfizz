@@ -22,6 +22,7 @@ import json
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 from cfizz.io.cooler import open_cooler, source_identity
+from cfizz.io.identifiers import read_chromosome
 from pathlib import Path
 from typing import List, Dict, Optional, Any
 import warnings
@@ -536,7 +537,7 @@ def process_saddle_sample(args):
         cache_dir = Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
         
-        track = pd.read_csv(eigenvector_file, sep="\t", dtype={"chrom": str},
+        track = pd.read_csv(eigenvector_file, sep="\t", converters={"chrom": read_chromosome},
                             usecols=["chrom", "start", "end", "E1"])
         track = track[["chrom", "start", "end", "E1"]]
         # The last chromosome bin can be shorter than the fixed resolution.

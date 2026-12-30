@@ -34,6 +34,7 @@ import pandas as pd
 from cfizz.api.integrated.apa_pileup import compute_apa_oe_pileup_multi
 from cfizz.viz.pileup import plot_multi_tad_boundary_pileup
 from cfizz.analyze.oe import compute_expected_cis_per_sample
+from cfizz.io.identifiers import read_chromosome
 
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "demo")
 DATA_DIR = os.path.join(DEMO_DIR, "data")
@@ -99,7 +100,8 @@ def read_diff_loops(diff_root, comparison, diff_type, logger) -> pd.DataFrame:
         file = loops_dir / f'1_1_{c}_unique_loops.tsv'
     else:
         raise ValueError(f"diff_type must be 'gain' or 'lost', got {diff_type}")
-    df = pd.read_csv(file, sep=r'\s+', header=0)
+    df = pd.read_csv(file, sep='\t', header=0,
+                     converters={'chrom1': read_chromosome, 'chrom2': read_chromosome})
     df = df[df['chrom1'] == 'chr17']
     logger.info(f"  {diff_type} loops: {len(df)} 个(chr17)")
     return df
@@ -121,7 +123,7 @@ def read_diff_tad_boundaries(diff_root, comparison, window_mult, diff_type, logg
     else:
         raise ValueError(f"diff_type must be 'gain' or 'lost', got {diff_type}")
 
-    df = pd.read_csv(file, sep='\t')
+    df = pd.read_csv(file, sep='\t', converters={'chrom': read_chromosome})
     df = df[df['chrom'] == 'chr17']
     df = df[df['final_classification'] == 'Unique_boundary']
     logger.info(f"  {diff_type} {window_mult}b boundaries: {len(df)} 个(chr17)")

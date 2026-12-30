@@ -10,6 +10,8 @@ import pandas as pd
 from pathlib import Path
 from typing import Optional, List, Tuple, Dict, Any
 
+from .identifiers import read_chromosome
+
 
 def read_loops_bedpe(bedpe_path: str) -> pd.DataFrame:
     """
@@ -33,6 +35,7 @@ def read_loops_bedpe(bedpe_path: str) -> pd.DataFrame:
     >>> print(f"Found {len(loops)} loops")
     """
     columns = ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2']
+    converters = {'chrom1': read_chromosome, 'chrom2': read_chromosome}
     
     try:
         df = pd.read_csv(
@@ -40,10 +43,13 @@ def read_loops_bedpe(bedpe_path: str) -> pd.DataFrame:
             sep='\t', 
             header=None, 
             names=columns + ['score'],
-            usecols=range(7)
+            usecols=range(7),
+            converters=converters,
         )
     except ValueError:
-        df = pd.read_csv(bedpe_path, sep='\t', header=None, names=columns)
+        df = pd.read_csv(
+            bedpe_path, sep='\t', header=None, names=columns, converters=converters,
+        )
         df['score'] = 1.0
     
     return df
@@ -180,8 +186,7 @@ class LoopSet:
         if len(self.loops) == 0:
             return self
         
-        # Sort by position
-        sorted_loops = self.loops.sort_values(['chrom1', 'start1']).reset_index(drop=True)
+        sorted_loops = self.loops.sort_values(['chrom1', 'chrom2', 'start1']).reset_index(drop=True)
         
         merged = []
         current = sorted_loops.iloc[0].to_dict()
@@ -189,8 +194,10 @@ class LoopSet:
         for i in range(1, len(sorted_loops)):
             row = sorted_loops.iloc[i]
             
-            # Check if within merge distance
-            if (row['chrom1'] == current['chrom1'] and
+            if (row[['chrom1', 'chrom2']].notna().all() and
+                pd.notna(current['chrom1']) and pd.notna(current['chrom2']) and
+                row['chrom1'] == current['chrom1'] and
+                row['chrom2'] == current['chrom2'] and
                 abs(row['start1'] - current['start1']) <= merge_distance and
                 abs(row['start2'] - current['start2']) <= merge_distance):
                 
@@ -268,7 +275,10 @@ def read_loops(
     if file_path is None or (isinstance(file_path, str) and not file_path.strip()):
         return pd.DataFrame(columns=['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2'])
     # 读取loops文件，只读取前6列
-    df = pd.read_csv(file_path, sep='\t', header=None, usecols=range(6), dtype={0: str, 3: str})
+    df = pd.read_csv(
+        file_path, sep='\t', header=None, usecols=range(6),
+        converters={0: read_chromosome, 3: read_chromosome},
+    )
     
     # 设置列名
     df.columns = ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2']

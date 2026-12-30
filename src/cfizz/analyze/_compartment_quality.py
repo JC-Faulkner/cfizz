@@ -9,6 +9,7 @@ import pandas as pd
 
 # Retain the original import path for callers of the compartment upgrade.
 from ..io.cooler import open_cooler
+from ..io.identifiers import read_chromosome
 from ..io.paths import resolution_label
 
 
@@ -28,7 +29,10 @@ def cached_gc_track(bins, fasta_path, output_path, calculate):
             metadata = json.loads(metadata_path.read_text())
             if (metadata.get("source") == fingerprint
                     and metadata.get("track_sha256") == hashlib.sha256(output.read_bytes()).hexdigest()):
-                track = pd.read_csv(output, sep="\t", dtype={"chrom": str}, float_precision="round_trip")
+                track = pd.read_csv(
+                    output, sep="\t", converters={"chrom": read_chromosome},
+                    float_precision="round_trip",
+                )
                 _check_track_axis(track, axis)
                 return track
         except (ValueError, KeyError, OSError):

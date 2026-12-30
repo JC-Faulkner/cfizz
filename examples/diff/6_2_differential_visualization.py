@@ -37,6 +37,7 @@ from cfizz.utils.bedpe_utils import (
     write_single_loop_bedpe,
 )
 
+from cfizz.io.identifiers import read_chromosome
 from cfizz.io.paths import compartment as compartment_paths
 from cfizz.viz.compartment import plot_multi_compartment, slice_compartment_region
 from cfizz.viz.loop import plot_multi_heatmap_with_loops
@@ -115,14 +116,14 @@ def read_compartment_diff_regions(
     路径用 comparison 拼(=`hiPSC_var--hiPSC_nor`),不是 `{t}_{c}` 下划线格式。
     """
     diff_file = Path(diff_root) / comparison / 'compartment' / f'compartment_{comparison}_diff.tsv'
-    df = pd.read_csv(diff_file, sep='\t')
+    df = pd.read_csv(diff_file, sep='\t', converters={'chrom': read_chromosome})
 
     # 列名: 'compartment_change_hiPSC_var'
     change_col = [c for c in df.columns if 'compartment_change' in c][0]
 
     df = df[df[change_col].isin(diff_types)]
 
-    df = df[df['chrom'] == 'chr17']
+    df = df[df['chrom'].isin(ALLOWED_CHROMS)]
 
     if len(df) == 0:
         logger.warning(f"compartment {diff_types}: 无 chr17 区域")
@@ -176,8 +177,8 @@ def read_tad_diff_regions(
 
     all_records = []
     for f, source in [(f1, f'{t}_vs_{c}'), (f2, f'{c}_vs_{t}')]:
-        df = pd.read_csv(f, sep='\t')
-        df = df[df['chrom'] == 'chr17']
+        df = pd.read_csv(f, sep='\t', converters={'chrom': read_chromosome})
+        df = df[df['chrom'].isin(ALLOWED_CHROMS)]
         df['source'] = source
         all_records.append(df)
 
@@ -249,7 +250,8 @@ def read_loop_diff_regions(
                 file = legacy_file
         else:
             raise ValueError(f"未知的 loops 差异类型: {diff_type}")
-        df = pd.read_csv(file, sep='\t', header=0)
+        df = pd.read_csv(file, sep='\t', header=0,
+                         converters={'chrom1': read_chromosome, 'chrom2': read_chromosome})
         df['diff_type'] = diff_type
         dfs.append(df)
 
@@ -258,7 +260,7 @@ def read_loop_diff_regions(
         return pd.DataFrame()
 
     all_df = pd.concat(dfs, ignore_index=True)
-    all_df = all_df[all_df['chrom1'] == 'chr17']
+    all_df = all_df[all_df['chrom1'].isin(ALLOWED_CHROMS)]
     logger.info(f"loops {diff_types}: {len(all_df)} 个 loops(chr17)")
     return all_df
 

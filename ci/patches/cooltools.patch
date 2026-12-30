@@ -1814,12 +1814,20 @@ index 56a1a51..f15e2d0 100644
  
      return ins_table
 diff --git a/cooltools/api/rearrange.py b/cooltools/api/rearrange.py
-index ac5ee9d..b422757 100644
+index ac5ee9d..1fa24b5 100644
 --- a/cooltools/api/rearrange.py
 +++ b/cooltools/api/rearrange.py
-@@ -6,7 +6,8 @@ import pandas as pd
+@@ -1,12 +1,15 @@
++import logging
++from numbers import Integral
++
+ import bioframe as bf
+ import cooler
+ import numpy as np
+ import pandas as pd
+ 
  from ..lib.checks import is_compatible_viewframe
- import logging
+-import logging
  
 -logging.basicConfig(level=logging.INFO)
 +
@@ -1827,7 +1835,7 @@ index ac5ee9d..b422757 100644
  
  
  def _generate_adjusted_chunks(
-@@ -28,7 +29,7 @@ def _generate_adjusted_chunks(
+@@ -28,7 +31,7 @@ def _generate_adjusted_chunks(
                  chunk[["bin1_id", "bin2_id"]].astype(int)
              )
              yield chunk.reset_index(drop=True)
@@ -1836,7 +1844,36 @@ index ac5ee9d..b422757 100644
  
  
  def _adjust_start_end(chromdf):
-@@ -101,7 +102,7 @@ def rearrange_bins(
+@@ -45,6 +48,14 @@ def _flip_bins(regdf):
+     return regdf
+ 
+ 
++def _validate_labels(labels, description):
++    text = labels.astype(str)
++    if labels.isna().any() or text.str.strip().eq("").any():
++        raise ValueError(f"{description} must be nonempty.")
++    if text.str.contains("\0", regex=False).any():
++        raise ValueError(f"{description} cannot contain NUL bytes.")
++
++
+ def rearrange_bins(
+     bins_old, view_df, new_chrom_col="new_chrom", orientation_col="strand"
+ ):
+@@ -75,9 +86,12 @@ def rearrange_bins(
+     bin_mapping : dict
+         Mapping of original bin IDs to new bin IDs
+     """
++    orientation = view_df[orientation_col]
++    if not orientation.isin(["+", "-"]).all():
++        raise ValueError(f"Invalid orientation in {orientation_col!r}. Expected '+' or '-'.")
+     chromdict = dict(zip(view_df["name"].to_numpy(), view_df[new_chrom_col].to_numpy()))
+     flipdict = dict(
+-        zip(view_df["name"].to_numpy(), (view_df[orientation_col] == "-").to_numpy())
++        zip(view_df["name"].to_numpy(), (orientation == "-").to_numpy())
+     )
+     bins_old = bins_old.reset_index(names=["old_id"])
+     bins_subset = bf.assign_view(bins_old, view_df, drop_unassigned=False).dropna(
+@@ -101,7 +115,7 @@ def rearrange_bins(
          [_adjust_start_end(group)
           for _, group in bins_new.groupby("chrom", observed=True)]
      ).sort_index().drop(columns=["length", "view_region"])
@@ -1845,7 +1882,7 @@ index ac5ee9d..b422757 100644
      bin_mapping = {old_id: -1 for old_id in bins_old["old_id"].astype(int)}
      bin_mapping.update(
          {
-@@ -109,7 +110,7 @@ def rearrange_bins(
+@@ -109,7 +123,7 @@ def rearrange_bins(
              for old_id, new_id in zip(bins_new["old_id"].astype(int), bins_new.index)
          }
      )
@@ -1854,7 +1891,35 @@ index ac5ee9d..b422757 100644
      bins_new = bins_new.drop(columns=["old_id"])
      return bins_new, bin_mapping
  
-@@ -170,7 +171,7 @@ def rearrange_cooler(
+@@ -147,11 +161,16 @@ def rearrange_cooler(
+         The name of the assembly for the new cooler. If None, uses the same as in the
+         original cooler.
+     chunksize : int, optional
+-        The number of pixels loaded and processed per step of computation.
++        The positive number of pixels loaded and processed per step of computation.
+     mode : str, optional
+         (w)rite or (a)ppend to the output cooler file. Default: w
+     """
+ 
++    if not isinstance(chunksize, Integral) or isinstance(chunksize, bool) or chunksize < 1:
++        raise ValueError("chunksize must be a positive integer.")
++    chunksize = int(chunksize)
++    if not view_df.columns.is_unique:
++        raise ValueError("The view has duplicate column names.")
+     view_df = view_df.copy()
+     try:
+         _ = is_compatible_viewframe(
+@@ -162,6 +181,9 @@ def rearrange_cooler(
+         )
+     except Exception as e:
+         raise ValueError("view_df is not a valid viewframe or incompatible") from e
++    if (view_df["start"] >= view_df["end"]).any():
++        raise ValueError("View regions must have positive length.")
++    _validate_labels(view_df["name"], "Region names")
+ 
+     if assembly is None:
+         assembly = clr.info["genome-assembly"]
+@@ -170,7 +192,7 @@ def rearrange_cooler(
      if new_chrom_col is None:
          new_chrom_col = "new_chrom"
          if new_chrom_col in view_df.columns:
@@ -1863,7 +1928,13 @@ index ac5ee9d..b422757 100644
                  "new_chrom_col is not provided, but new_chrom column exists."
                  " Pre-existing new_chrom column will not be used."
              )
-@@ -185,7 +186,7 @@ def rearrange_cooler(
+@@ -180,12 +202,13 @@ def rearrange_cooler(
+                 )
+     if new_chrom_col not in view_df.columns:
+         view_df.loc[:, new_chrom_col] = view_df["chrom"]
++    _validate_labels(view_df[new_chrom_col], "New chromosome names")
+ 
+     # Add repeated entries for strand orientation of chromosomes if they were not requested/absent:
      if orientation_col is None:
          orientation_col = "strand"
          if orientation_col in view_df.columns:
@@ -1872,7 +1943,7 @@ index ac5ee9d..b422757 100644
                  "orientation_col is not provided, but strand column exists."
                  " Pre-existing strand column will not be used."
              )
-@@ -199,11 +200,10 @@ def rearrange_cooler(
+@@ -199,11 +222,10 @@ def rearrange_cooler(
      ):
          raise ValueError("New chromosomes are not consecutive")
      bins_old = clr.bins()[:]
@@ -1885,7 +1956,7 @@ index ac5ee9d..b422757 100644
      cooler.create_cooler(
          out_cooler,
          bins_new,
-@@ -216,4 +216,4 @@ def rearrange_cooler(
+@@ -216,4 +238,4 @@ def rearrange_cooler(
          mode=mode,
          mergebuf=int(1e9),
      )
@@ -3048,7 +3119,7 @@ index b4c2927..a0940b2 100644
  @cli.command()
  @click.argument(
 diff --git a/cooltools/cli/eigs_cis.py b/cooltools/cli/eigs_cis.py
-index 1ea7565..295b730 100644
+index 1ea7565..39fad58 100644
 --- a/cooltools/cli/eigs_cis.py
 +++ b/cooltools/cli/eigs_cis.py
 @@ -1,13 +1,12 @@
@@ -3066,6 +3137,16 @@ index 1ea7565..295b730 100644
  from . import cli
  
  
+@@ -153,8 +152,8 @@ def eigs_cis(
+ 
+         track_df = pd.read_table(
+             buf,
++            converters={"chrom": lambda text: text or np.nan},
+             dtype={
+-                "chrom": str,
+                 "start": np.int64,
+                 "end": np.int64,
+                 track_name: np.float64,
 @@ -164,8 +163,6 @@ def eigs_cis(
          )
          phasing_track = track_df
@@ -3091,7 +3172,7 @@ index 1ea7565..295b730 100644
              clr.chromsizes,
              out_prefix + ".cis" + ".bw",
 diff --git a/cooltools/cli/eigs_trans.py b/cooltools/cli/eigs_trans.py
-index 6824733..b24e048 100644
+index 6824733..012ffb9 100644
 --- a/cooltools/cli/eigs_trans.py
 +++ b/cooltools/cli/eigs_trans.py
 @@ -1,12 +1,11 @@
@@ -3139,6 +3220,16 @@ index 6824733..b24e048 100644
      cooler_view_df = make_cooler_view(clr)
  
      if phasing_track is not None:
+@@ -133,8 +132,8 @@ def eigs_trans(
+ 
+         track_df = pd.read_table(
+             buf,
++            converters={"chrom": lambda text: text or np.nan},
+             dtype={
+-                "chrom": str,
+                 "start": np.int64,
+                 "end": np.int64,
+                 track_name: np.float64,
 @@ -145,14 +144,12 @@ def eigs_trans(
          phasing_track = track_df
  
@@ -3225,7 +3316,7 @@ index 2df87ca..ba4322b 100644
                  clr.chromsizes,
                  output + "." + str(w) + ".bw",
 diff --git a/cooltools/cli/pileup.py b/cooltools/cli/pileup.py
-index 945421c..2f0174e 100644
+index 945421c..b2d4565 100644
 --- a/cooltools/cli/pileup.py
 +++ b/cooltools/cli/pileup.py
 @@ -1,3 +1,5 @@
@@ -3234,7 +3325,7 @@ index 945421c..2f0174e 100644
  import pandas as pd
  import numpy as np
  import cooler
-@@ -10,10 +12,64 @@ from ..lib.io import read_viewframe_from_file, read_expected_from_file
+@@ -10,10 +12,72 @@ from ..lib.io import read_viewframe_from_file, read_expected_from_file
  import click
  from functools import partial
  from . import cli
@@ -3274,12 +3365,19 @@ index 945421c..2f0174e 100644
 +                format = "bed"
 +
 +        columns = BEDPE_COLUMNS if format == "bedpe" else BED_COLUMNS
-+        dtypes = {
-+            name: str if name.startswith("chrom") else np.int64 for name in columns
-+        }
++        chrom_columns = [name for name in columns if name.startswith("chrom")]
++        # Parse only empty chromosome fields as missing. Keep numeric NA parsing.
++        converters = {name: lambda text: text or np.nan for name in chrom_columns}
++        dtypes = {name: np.int64 for name in columns if name not in chrom_columns}
 +        stream.seek(0)
 +        if header:
-+            features = pd.read_table(stream, comment="#", usecols=columns, dtype=dtypes)
++            features = pd.read_table(
++                stream,
++                comment="#",
++                usecols=columns,
++                dtype=dtypes,
++                converters=converters,
++            )
 +        else:
 +            features = pd.read_table(
 +                stream,
@@ -3288,6 +3386,7 @@ index 945421c..2f0174e 100644
 +                usecols=range(len(columns)),
 +                names=columns,
 +                dtype=dtypes,
++                converters=converters,
 +            )
 +
 +    if features.empty:
@@ -3300,7 +3399,7 @@ index 945421c..2f0174e 100644
  @cli.command()
  @click.argument("cool_path", metavar="COOL_PATH", type=str)
  @click.argument("features", metavar="FEATURES_PATH", type=str)
-@@ -43,13 +99,13 @@ import h5py
+@@ -43,13 +107,13 @@ import h5py
  )
  @click.option(
      "--features-format",
@@ -3316,7 +3415,7 @@ index 945421c..2f0174e 100644
      type=str,
      default="weight",
      show_default=True,
-@@ -120,7 +176,7 @@ def pileup(
+@@ -120,7 +184,7 @@ def pileup(
      """
      Perform retrieval of the snippets from .cool file.
  
@@ -3325,7 +3424,7 @@ index 945421c..2f0174e 100644
      '::' syntax to specify a group path in a multicooler file.
  
      FEATURES_PATH : the path to a BED or BEDPE-like file that contains features for snipping windows.
-@@ -132,72 +188,15 @@ def pileup(
+@@ -132,72 +196,15 @@ def pileup(
      clr = cooler.Cooler(cool_path)
      cooler_view_df = make_cooler_view(clr)
  
@@ -3353,8 +3452,7 @@ index 945421c..2f0174e 100644
 -            if len(names) < 6:
 -                raise ValueError("Too few columns for BEDPE")
 -            kwargs = dict(header="infer", usecols=bedpe_cols, dtype=dtypes)
-+    features_df = _read_features(features, features_format.lower())
- 
+-
 -    elif features_format.lower() == "bed":
 -        default_cols = [0, 1, 2]
 -        bed_cols = ["chrom", "start", "end"]
@@ -3367,7 +3465,8 @@ index 945421c..2f0174e 100644
 -            if len(names) < 3:
 -                raise ValueError("Too few columns for BED")
 -            kwargs = dict(header="infer", usecols=bed_cols, dtype=dtypes)
--
++    features_df = _read_features(features, features_format.lower())
+ 
 -    else:
 -        raise NotImplementedError(
 -            "Automatic detection of features format is not implemented yet. "
@@ -3400,7 +3499,7 @@ index 945421c..2f0174e 100644
      if expected is None:
          expected_value_col = None
      else:
-@@ -213,7 +212,6 @@ def pileup(
+@@ -213,7 +220,6 @@ def pileup(
              verify_cooler=clr,
          )
  
@@ -3408,7 +3507,7 @@ index 945421c..2f0174e 100644
      stack = api.snipping.pileup(
          clr,
          features_df,
-@@ -221,14 +219,13 @@ def pileup(
+@@ -221,14 +227,13 @@ def pileup(
          expected_df=expected,
          expected_value_col=expected_value_col,
          flank=flank,
@@ -3426,7 +3525,7 @@ index 945421c..2f0174e 100644
          agg_func = np.nanmean
      elif aggregate == "median":
          agg_func = np.nanmedian
-@@ -243,16 +240,20 @@ def pileup(
+@@ -243,16 +248,20 @@ def pileup(
              f"Aggregation mode {aggregate} not supported. Please use mean/median/min/max/std."
          )
  
@@ -3454,7 +3553,7 @@ index 945421c..2f0174e 100644
 +            if store_snips:
 +                h5.create_dataset("stack", data=stack)
 diff --git a/cooltools/cli/saddle.py b/cooltools/cli/saddle.py
-index 9a43c44..b0c79d2 100644
+index 9a43c44..19ca436 100644
 --- a/cooltools/cli/saddle.py
 +++ b/cooltools/cli/saddle.py
 @@ -7,7 +7,6 @@ import sys
@@ -3510,7 +3609,7 @@ index 9a43c44..b0c79d2 100644
      is_flag=True,
      default=False,
  )
-@@ -205,14 +204,11 @@ def saddle(
+@@ -205,18 +204,14 @@ def saddle(
      using options. Header must be present in a file.
  
      """
@@ -3525,7 +3624,16 @@ index 9a43c44..b0c79d2 100644
      track_columns = ["chrom", "start", "end", track_name]
      # specify dtype as a rudimentary form of validation:
      track_dtype = {
-@@ -228,27 +224,13 @@ def saddle(
+-        "chrom": np.str_,
+         "start": np.int64,
+         "end": np.int64,
+         track_name: np.float64,
+@@ -224,31 +219,18 @@ def saddle(
+     track = pd.read_table(
+         track_path,
+         usecols=track_columns,
++        converters={"chrom": lambda text: text or np.nan},
+         dtype=track_dtype,
          comment=None,
      )
  
@@ -4947,25 +5055,53 @@ index 54f0a3c..668fbae 100644
      bins = bioframe.frac_gene_coverage(bins, db)
      print(bins.to_csv(sep="\t", index=False))
 diff --git a/cooltools/cli/rearrange.py b/cooltools/cli/rearrange.py
-index d6f88a2..967a3f9 100644
+index d6f88a2..3f6e5ea 100644
 --- a/cooltools/cli/rearrange.py
 +++ b/cooltools/cli/rearrange.py
-@@ -4,7 +4,36 @@ import pandas as pd
+@@ -1,10 +1,64 @@
++import bz2
++import gzip
++import lzma
++import zlib
++from pathlib import Path
++
+ import click
+ import cooler
+ import pandas as pd
  
  from .. import api
  from . import cli
 -from .util import sniff_for_header
 +
 +
++_VIEW_OPENERS = {
++    ".gz": gzip.open,
++    ".bgz": gzip.open,
++    ".bz2": bz2.open,
++    ".xz": lzma.open,
++}
++
++
 +def _read_view(path, new_chrom_col=None, orientation_col=None):
 +    default_names = ["chrom", "start", "end", "name", "new_chrom", "strand"]
 +    text_columns = {"chrom", "name", "new_chrom", "strand", new_chrom_col, orientation_col}
 +    text_columns.difference_update({None, "start", "end"})
++    opener = _VIEW_OPENERS.get(Path(path).suffix.lower(), open)
 +    try:
-+        with open(path, "rb") as source:
-+            first_row = pd.read_table(source, header=None, nrows=1, dtype=str).iloc[0]
++        with opener(path, "rb") as source:
++            # The C parser truncates fields at NUL bytes. Reading through EOF also
++            # checks for truncated compressed data before the output is opened.
++            for block in iter(lambda: source.read(1024 * 1024), b""):
++                if b"\0" in block:
++                    raise click.ClickException("The view file contains a NUL byte.")
++            source.seek(0)
++            first_row = pd.read_table(
++                source, header=None, nrows=1, dtype=str, keep_default_na=False
++            ).iloc[0]
 +            # A header names the required viewframe columns, even for one region.
 +            has_header = set(default_names[:4]).issubset(first_row)
++            if has_header and first_row.duplicated().any():
++                raise click.ClickException("The view header has duplicate column names.")
 +            source.seek(0)
 +            view_df = pd.read_table(
 +                source,
@@ -4976,7 +5112,7 @@ index d6f88a2..967a3f9 100644
 +            )
 +    except pd.errors.EmptyDataError as err:
 +        raise click.ClickException("The view file contains no regions.") from err
-+    except pd.errors.ParserError as err:
++    except (OSError, EOFError, UnicodeError, lzma.LZMAError, zlib.error, pd.errors.ParserError) as err:
 +        raise click.ClickException(f"Could not read the view file. {err}") from err
 +
 +    if view_df.empty:
@@ -4988,7 +5124,17 @@ index d6f88a2..967a3f9 100644
  
  
  @cli.command()
-@@ -29,8 +58,8 @@ from .util import sniff_for_header
+@@ -13,7 +67,8 @@ from .util import sniff_for_header
+ @click.option(
+     "--view",
+     help="Path to a BED-like file which defines which regions of the chromosomes to use"
+-    " and in what order. Using --new-chrom-col and --orientation-col you can specify the"
++    " and in what order. Supports gzip, BGZF (.bgz), bzip2, and xz files."
++    " Using --new-chrom-col and --orientation-col you can specify the"
+     " new chromosome names and whether to invert each region (optional)",
+     default=None,
+     required=True,
+@@ -29,8 +84,8 @@ from .util import sniff_for_header
  )
  @click.option(
      "--orientation-col",
@@ -4999,7 +5145,16 @@ index d6f88a2..967a3f9 100644
      " all are forward oriented",
      default=None,
      type=str,
-@@ -72,16 +101,16 @@ def rearrange(
+@@ -45,7 +100,7 @@ from .util import sniff_for_header
+ @click.option(
+     "--chunksize",
+     help="The number of pixels loaded and processed per step of computation.",
+-    type=int,
++    type=click.IntRange(min=1),
+     default=int(1e7),
+     show_default=True,
+ )
+@@ -72,16 +127,16 @@ def rearrange(
          coordinates followed by the region name), with potential additional columns.
          Using --new-chrom-col and --orientation-col you can specify the new chromosome
          names and whether to invert each region (optional).
@@ -5020,7 +5175,7 @@ index d6f88a2..967a3f9 100644
          all are forward oriented.
      assembly : str
          The name of the assembly for the new cooler. If None, uses the same as in the
-@@ -92,18 +121,7 @@ def rearrange(
+@@ -92,18 +147,7 @@ def rearrange(
          (w)rite or (a)ppend to the output file (default: w)
      """
      clr = cooler.Cooler(in_path)
@@ -5040,7 +5195,7 @@ index d6f88a2..967a3f9 100644
      if new_chrom_col is None:
          new_chrom_col = "new_chrom"
      elif new_chrom_col not in view_df.columns:
-@@ -113,11 +131,12 @@ def rearrange(
+@@ -113,11 +157,12 @@ def rearrange(
      elif orientation_col not in view_df.columns:
          raise ValueError(f"Orientation col {orientation_col} not found in view columns")
  
@@ -5314,3 +5469,460 @@ index dc50f57..5dc0e9d 100644
 +    assert isinstance(result.exception, ValueError)
 +    assert "view_df is not a valid viewframe" in str(result.exception)
 +    assert not output.exists()
+diff --git a/cooltools/lib/io.py b/cooltools/lib/io.py
+index 3b36955..942705a 100644
+--- a/cooltools/lib/io.py
++++ b/cooltools/lib/io.py
+@@ -275,6 +275,11 @@ def print_available_datasets(url=URL_DATA):
+         )
+ 
+ 
++def _read_identifier(value):
++    # Preserve literal identifiers such as '01', 'NA', and 'NULL'.
++    return value if value != "" else None
++
++
+ def read_expected_from_file(
+     fname,
+     contact_type="cis",
+@@ -322,8 +327,18 @@ def read_expected_from_file(
+             f"Incorrect contact_type: {contact_type}, only cis and trans are supported."
+         )
+ 
++    identifier_dtypes = {
++        column: expected_dtypes.pop(column) for column in ("region1", "region2")
++    }
+     try:
+-        expected_df = pd.read_table(fname, dtype=expected_dtypes)
++        expected_df = pd.read_table(
++            fname,
++            dtype=expected_dtypes,
++            converters=dict.fromkeys(identifier_dtypes, _read_identifier),
++        )
++        for column, dtype in identifier_dtypes.items():
++            if column in expected_df:
++                expected_df[column] = expected_df[column].astype(dtype)
+         _ = is_valid_expected(
+             expected_df,
+             contact_type,
+@@ -370,16 +385,21 @@ def read_viewframe_from_file(
+         DataFrame with the viewframe
+     """
+ 
+-    # read BED file assuming bed4/3 formats (with names-columns and without):
++    # Determine the width before assigning columns so the parser retains all fields.
+     try:
+-        view_df = bioframe.read_table(view_fname, schema="bed4", schema_is_strict=True)
+-    except Exception as err_bed4:
+-        try:
+-            view_df = bioframe.read_table(view_fname, schema="bed3", schema_is_strict=True)
+-        except Exception as err_bed3:
+-            raise ValueError(
+-                f"{view_fname} is not a BED file with 3 or 4 columns"
+-            ) from err_bed4
++        view_df = pd.read_table(
++            view_fname,
++            header=None,
++            converters={0: _read_identifier, 3: _read_identifier},
++        )
++        if view_df.shape[1] not in (3, 4) or view_df.iloc[:, :3].isna().all().any():
++            raise ValueError("Expected three required BED columns and an optional name")
++    except Exception as e:
++        raise ValueError(f"{view_fname} is not a BED file with 3 or 4 columns") from e
++
++    if 3 in view_df.columns and view_df[3].isna().all():
++        view_df = view_df.drop(columns=3)
++    view_df.columns = ["chrom", "start", "end", "name"][: view_df.shape[1]]
+ 
+     # Convert view dataframe to viewframe:
+     try:
+diff --git a/tests/test_identifier_io.py b/tests/test_identifier_io.py
+new file mode 100644
+index 0000000..6a60b3a
+--- /dev/null
++++ b/tests/test_identifier_io.py
+@@ -0,0 +1,94 @@
++import cooler
++import pandas as pd
++import pytest
++
++from cooltools.lib.io import read_expected_from_file, read_viewframe_from_file
++
++
++@pytest.mark.filterwarnings("error::pandas.errors.ParserWarning")
++@pytest.mark.parametrize("bed_format", ["bed3", "bed4", "blank names"])
++@pytest.mark.parametrize("chroms", [["01", "1"], ["01", "1", "NA", "NULL"]])
++def test_read_view_preserves_identifiers(tmp_path, chroms, bed_format):
++    cooler_path = str(tmp_path / "test.cool")
++    bins = pd.DataFrame({"chrom": chroms, "start": 0, "end": 10})
++    bin_ids = range(len(bins))
++    pixels = pd.DataFrame({"bin1_id": bin_ids, "bin2_id": bin_ids, "count": 1})
++    cooler.create_cooler(cooler_path, bins, pixels)
++
++    bed_path = tmp_path / "view.bed"
++    bed = bins.copy()
++    if bed_format == "bed4":
++        bed["name"] = chroms
++    elif bed_format == "blank names":
++        bed["name"] = ""
++    bed.to_csv(bed_path, sep="\t", header=False, index=False)
++
++    view = read_viewframe_from_file(bed_path, cooler.Cooler(cooler_path), True)
++
++    assert view["chrom"].tolist() == chroms
++    expected_names = (
++        chroms if bed_format == "bed4" else [f"{chrom}:0-10" for chrom in chroms]
++    )
++    assert view["name"].tolist() == expected_names
++
++
++@pytest.mark.parametrize(
++    "table",
++    [
++        "01\t0\t10\tlabel\textra\n",
++        "01\t0\t10\tlabel\n1\t0\t10\tother\textra\n",
++        "01\t0\t10\tlabel\n1\t0\t10\t\n",
++        "\t0\t10\tlabel\n",
++    ],
++)
++def test_read_view_rejects_invalid_fields(tmp_path, table):
++    bed_path = tmp_path / "view.bed"
++    bed_path.write_text(table)
++
++    with pytest.raises(ValueError):
++        read_viewframe_from_file(bed_path)
++
++
++@pytest.mark.parametrize("contact_type", ["cis", "trans"])
++def test_read_expected_preserves_view_names_and_numeric_na(tmp_path, contact_type):
++    names = ["01", "1", "NA", "NULL"]
++    bed_path = tmp_path / "view.bed"
++    bed_path.write_text("".join(f"{name}\t0\t10\t{name}\n" for name in names))
++    view = read_viewframe_from_file(bed_path)
++
++    region2 = names if contact_type == "cis" else names[1:] + names[:1]
++    table = pd.DataFrame(
++        {
++            "region1": view["name"],
++            "region2": region2,
++            "n_valid": [1, "NA", "NULL", ""],
++            "count.avg": [0.5, "NaN", "NA", ""],
++        }
++    )
++    if contact_type == "cis":
++        table["dist"] = 0
++    expected_path = tmp_path / "expected.tsv"
++    table.to_csv(expected_path, sep="\t", index=False)
++
++    result = read_expected_from_file(
++        expected_path,
++        contact_type=contact_type,
++        expected_value_cols=["count.avg"],
++        verify_view=view,
++    )
++
++    assert result["region1"].tolist() == names
++    assert result["region2"].tolist() == region2
++    assert result.loc[0, "n_valid"] == 1
++    assert result.loc[0, "count.avg"] == 0.5
++    assert result.loc[1:, ["n_valid", "count.avg"]].isna().all().all()
++
++
++def test_read_expected_rejects_blank_region(tmp_path):
++    expected_path = tmp_path / "expected.tsv"
++    expected_path.write_text(
++        "region1\tregion2\tdist\tn_valid\tcount.avg\n\tNA\t0\t1\t1\n"
++    )
++
++    with pytest.raises(ValueError, match="Input expected file does not match"):
++        read_expected_from_file(expected_path, expected_value_cols=["count.avg"])
+diff --git a/tests/test_track_identifiers.py b/tests/test_track_identifiers.py
+new file mode 100644
+index 0000000..551f08b
+--- /dev/null
++++ b/tests/test_track_identifiers.py
+@@ -0,0 +1,121 @@
++from pathlib import Path
++from unittest.mock import Mock
++
++import numpy as np
++import pandas as pd
++import pytest
++from click.testing import CliRunner
++
++from cooltools.cli import cli
++from cooltools.cli.pileup import _read_features
++
++
++CHROMS = ["01", "1", "NA", "NULL"]
++COOL_PATH = str(Path(__file__).parent / "data" / "sin_eigs_mat.cool")
++
++
++class TrackRead(Exception):
++    pass
++
++
++def assert_track(track, value_column):
++    assert track["chrom"].iloc[:4].tolist() == CHROMS
++    assert pd.isna(track["chrom"].iloc[4])
++    assert track["start"].dtype == np.int64
++    assert track["end"].dtype == np.int64
++    assert track[value_column].dtype == np.float64
++    np.testing.assert_array_equal(
++        track[value_column], [0.25, np.nan, np.nan, np.nan, np.nan]
++    )
++
++
++def write_track(tmp_path, header):
++    path = tmp_path / "track.tsv"
++    rows = ["chrom\tstart\tend\tE1\n"] if header else []
++    for chrom, value in zip(CHROMS + [""], ["0.25", "NaN", "NA", "NULL", ""]):
++        rows.append(f"{chrom}\t0\t5\t{value}\n")
++    path.write_text("".join(rows))
++    return str(path)
++
++
++@pytest.mark.parametrize("header", [False, True])
++@pytest.mark.parametrize("paired", [False, True])
++def test_pileup_preserves_chromosomes(tmp_path, header, paired):
++    path = tmp_path / "features.tsv"
++    columns = (
++        ["chrom1", "start1", "end1", "chrom2", "start2", "end2"]
++        if paired
++        else ["chrom", "start", "end"]
++    )
++    rows = ["\t".join(columns) + "\n"] if header else []
++    chroms = CHROMS + [""]
++    for first, second in zip(chroms, reversed(chroms)):
++        fields = [first, "0", "5"]
++        if paired:
++            fields.extend([second, "10", "15"])
++        rows.append("\t".join(fields) + "\n")
++    path.write_text("".join(rows))
++
++    features = _read_features(str(path), "auto")
++
++    assert features.columns.tolist() == columns
++    first_chrom = features[columns[0]]
++    assert first_chrom.iloc[:4].tolist() == CHROMS
++    assert pd.isna(first_chrom.iloc[4])
++    if paired:
++        assert features["chrom2"].iloc[1:].tolist() == CHROMS[::-1]
++        assert pd.isna(features["chrom2"].iloc[0])
++    for column in columns:
++        if not column.startswith("chrom"):
++            assert features[column].dtype == np.int64
++
++
++@pytest.mark.parametrize("command", ["eigs-cis", "eigs-trans"])
++@pytest.mark.parametrize("header", [False, True])
++def test_eigs_preserves_chromosomes(tmp_path, monkeypatch, command, header):
++    track_path = write_track(tmp_path, header)
++    eigs = Mock(side_effect=TrackRead)
++    monkeypatch.setattr(f"cooltools.api.eigdecomp.{command.replace('-', '_')}", eigs)
++
++    with pytest.raises(TrackRead):
++        CliRunner().invoke(
++            cli,
++            [
++                command,
++                COOL_PATH,
++                "--phasing-track",
++                track_path,
++                "-o",
++                str(tmp_path / "out"),
++            ],
++            catch_exceptions=False,
++        )
++
++    assert_track(eigs.call_args.kwargs["phasing_track"], "E1" if header else "ref")
++
++
++def test_saddle_preserves_chromosomes(tmp_path, monkeypatch):
++    track_path = write_track(tmp_path, header=True)
++    expected_path = tmp_path / "expected.tsv"
++    expected_path.touch()
++    align = Mock(side_effect=TrackRead)
++    monkeypatch.setattr("cooltools.cli.saddle.align_track_with_cooler", align)
++    monkeypatch.setattr("cooltools.cli.saddle.read_expected_from_file", Mock())
++
++    with pytest.raises(TrackRead):
++        CliRunner().invoke(
++            cli,
++            [
++                "saddle",
++                COOL_PATH,
++                track_path,
++                str(expected_path),
++                "--clr-weight-name",
++                "",
++                "-o",
++                str(tmp_path / "out"),
++            ],
++            catch_exceptions=False,
++        )
++
++    assert_track(align.call_args.args[0], "E1")
+diff --git a/tests/test_rearrange_safety.py b/tests/test_rearrange_safety.py
+new file mode 100644
+index 0000000..63d3104
+--- /dev/null
++++ b/tests/test_rearrange_safety.py
+@@ -0,0 +1,157 @@
++import bz2
++import gzip
++import lzma
++import shutil
++
++import cooler
++import numpy as np
++import pandas as pd
++import pytest
++from click.testing import CliRunner
++
++from cooltools.api.rearrange import rearrange_cooler
++from cooltools.cli import cli
++
++
++HEADER = "chrom\tstart\tend\tname\tnew_chrom\tstrand\n"
++ROW = "01\t0\t40\tNA\t1\t-\n"
++
++
++@pytest.fixture
++def rearrange_paths(tmp_path):
++    source = tmp_path / "source.cool"
++    output = tmp_path / "output.cool"
++    bins = pd.DataFrame(
++        {
++            "chrom": "01",
++            "start": [0, 10, 20, 30],
++            "end": [10, 20, 30, 40],
++            "weight": [0.5, 1.0, 2.0, 4.0],
++        }
++    )
++    bin1, bin2 = np.triu_indices(len(bins))
++    pixels = pd.DataFrame(
++        {"bin1_id": bin1, "bin2_id": bin2, "count": np.arange(1, len(bin1) + 1)}
++    )
++    cooler.create_cooler(str(source), bins, pixels)
++    shutil.copyfile(source, output)
++    return source, output
++
++
++def _run_cli(view, source, output, *options):
++    return CliRunner().invoke(
++        cli, ["rearrange", str(source), str(output), "--view", str(view), *options]
++    )
++
++
++@pytest.mark.parametrize("chunksize", ["-1", "0", "0.5"])
++def test_cli_rejects_invalid_chunksize(tmp_path, rearrange_paths, chunksize):
++    source, output = rearrange_paths
++    view = tmp_path / "view.bed"
++    view.write_text(ROW)
++    before = output.read_bytes()
++
++    result = _run_cli(view, source, output, "--chunksize", chunksize)
++
++    assert result.exit_code == 2
++    assert "--chunksize" in result.output
++    assert output.read_bytes() == before
++
++
++@pytest.mark.parametrize("chunksize", [-1, 0, 0.5, True, "2"])
++def test_api_rejects_invalid_chunksize(rearrange_paths, chunksize):
++    source, output = rearrange_paths
++    view = pd.DataFrame({"chrom": ["01"], "start": [0], "end": [40], "name": ["NA"]})
++    before = output.read_bytes()
++
++    with pytest.raises(ValueError, match="chunksize must be a positive integer"):
++        rearrange_cooler(cooler.Cooler(str(source)), view, str(output), chunksize=chunksize)
++
++    assert output.read_bytes() == before
++
++
++@pytest.mark.parametrize(
++    "data,options,error",
++    [
++        pytest.param(HEADER.rstrip() + "\tstrand\n" + ROW.rstrip() + "\t+\n", (),
++                     "duplicate column names", id="duplicate-strand-header"),
++        pytest.param(HEADER.rstrip() + "\tnew_chrom\n" + ROW.rstrip() + "\t02\n", (),
++                     "duplicate column names", id="duplicate-destination-header"),
++        pytest.param(ROW.replace("\t1\t", "\t1\0truncated\t"), (), "NUL byte", id="nul"),
++        pytest.param(ROW.replace("\t40\t", "\t0\t"), (), "positive length", id="zero-length"),
++        pytest.param(ROW.replace("\tNA\t", "\t \t"), (), "Region names", id="blank-name"),
++        pytest.param(ROW.replace("\t1\t", "\t \t"), (), "New chromosome names", id="blank-target"),
++        pytest.param(HEADER.replace("strand", "direction") + ROW.replace("-", "reverse"),
++                     ("--orientation-col", "direction"), "Invalid orientation", id="custom-strand"),
++    ],
++)
++def test_invalid_view_preserves_existing_cooler(tmp_path, rearrange_paths, data, options, error):
++    source, output = rearrange_paths
++    view = tmp_path / "view.bed"
++    view.write_text(data)
++    before = output.read_bytes()
++
++    result = _run_cli(view, source, output, *options)
++
++    assert result.exit_code == 1
++    assert error in (result.output or str(result.exception))
++    assert output.read_bytes() == before
++
++
++@pytest.mark.parametrize("strand", ["reverse", " - ", "-1", ".", "NA", "?", "−", " "])
++def test_invalid_strand_preserves_existing_cooler(tmp_path, rearrange_paths, strand):
++    source, output = rearrange_paths
++    view = tmp_path / "view.bed"
++    view.write_text(ROW.replace("-", strand))
++    before = output.read_bytes()
++
++    result = _run_cli(view, source, output)
++
++    assert result.exit_code == 1
++    assert "Invalid orientation" in str(result.exception)
++    assert output.read_bytes() == before
++
++
++def _bgzip(data):
++    compressed = gzip.compress(data)
++    block_size = len(compressed) + 8 - 1
++    extra = b"\x06\x00BC\x02\x00" + block_size.to_bytes(2, "little")
++    return compressed[:3] + b"\x04" + compressed[4:10] + extra + compressed[10:]
++
++
++@pytest.mark.parametrize(
++    "extension,compress",
++    [("gz", gzip.compress), ("bgz", _bgzip), ("bz2", bz2.compress), ("xz", lzma.compress)],
++    ids=["gzip", "bgzip", "bzip2", "xz"],
++)
++@pytest.mark.parametrize("header", [False, True])
++def test_compressed_view_preserves_matrix(tmp_path, rearrange_paths, extension, compress, header):
++    source, output = rearrange_paths
++    view = tmp_path / f"view.bed.{extension}"
++    data = (HEADER if header else "") + "01\t20\t40\tNA\tNULL\t-\n01\t0\t20\t001\n"
++    view.write_bytes(compress(data.encode()))
++
++    result = _run_cli(view, source, output, "--chunksize", "2")
++
++    assert result.exit_code == 0, result.exception
++    original = cooler.Cooler(str(source))
++    rearranged = cooler.Cooler(str(output))
++    assert rearranged.chromnames == ["NULL", "01"]
++    order = np.array([3, 2, 0, 1])
++    np.testing.assert_array_equal(
++        rearranged.matrix(balance=False)[:], original.matrix(balance=False)[:][np.ix_(order, order)]
++    )
++    np.testing.assert_array_equal(rearranged.bins()[:]["weight"], original.bins()[:]["weight"].iloc[order])
++
++
++def test_truncated_gzip_preserves_existing_cooler(tmp_path, rearrange_paths):
++    source, output = rearrange_paths
++    view = tmp_path / "view.bed.gz"
++    view.write_bytes(gzip.compress((HEADER + ROW).encode())[:-4])
++    before = output.read_bytes()
++
++    result = _run_cli(view, source, output)
++
++    assert result.exit_code == 1
++    assert "Could not read the view file" in result.output
++    assert output.read_bytes() == before

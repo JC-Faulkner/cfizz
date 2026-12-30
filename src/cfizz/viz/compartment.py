@@ -22,6 +22,7 @@ from .plot_style import (
 )
 
 from cfizz.analyze.compartment import process_compartment
+from cfizz.io.identifiers import read_chromosome
 from cfizz.io.paths import resolution_label
 
 
@@ -43,7 +44,7 @@ def calculate_chromosome_data(
     oe_file = paths["oe_npy"]
 
     def _load_cached():
-        eig_df = pd.read_csv(eig_file, sep='\t', dtype={'chrom': str})
+        eig_df = pd.read_csv(eig_file, sep='\t', converters={'chrom': read_chromosome})
         return eig_df[eig_df['chrom'] == chrom].copy(), np.load(oe_file)
 
     # Only load_only bypasses source and parameter validation.
@@ -379,7 +380,7 @@ def slice_compartment_region(args):
         eig_tsv_path, oe_npy_path, sample_name, idx, chrom, resolution, start_pos, end_pos, output_dir, n_eigs, _force_recompute_unused = args
     
     try:
-        eig_df = pd.read_csv(eig_tsv_path, sep='\t', dtype={'chrom': str})
+        eig_df = pd.read_csv(eig_tsv_path, sep='\t', converters={'chrom': read_chromosome})
         oe_matrix = np.load(oe_npy_path, mmap_mode='r', allow_pickle=False)
         if oe_matrix.ndim != 2 or oe_matrix.shape[0] != oe_matrix.shape[1]:
             raise ValueError("O/E matrix must be square")

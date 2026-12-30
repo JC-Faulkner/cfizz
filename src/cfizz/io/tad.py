@@ -10,6 +10,8 @@ import pandas as pd
 from pathlib import Path
 from typing import Optional, List, Tuple, Dict, Any
 
+from .identifiers import read_chromosome
+
 
 def read_tads_bed(bed_path: str) -> pd.DataFrame:
     """
@@ -38,11 +40,14 @@ def read_tads_bed(bed_path: str) -> pd.DataFrame:
             sep='\t', 
             header=None, 
             names=['chrom', 'start', 'end', 'score'],
-            usecols=range(4)
+            usecols=range(4),
+            converters={'chrom': read_chromosome},
         )
     except ValueError:
-        df = pd.read_csv(bed_path, sep='\t', header=None, 
-                        names=['chrom', 'start', 'end'])
+        df = pd.read_csv(
+            bed_path, sep='\t', header=None, names=['chrom', 'start', 'end'],
+            converters={'chrom': read_chromosome},
+        )
         df['score'] = 1.0
     
     return df
@@ -280,8 +285,7 @@ def merge_tads(
     if len(tad_df) == 0:
         return tad_df
     
-    # Sort by start position
-    sorted_tads = tad_df.sort_values('start').reset_index(drop=True)
+    sorted_tads = tad_df.sort_values(['chrom', 'start']).reset_index(drop=True)
     
     merged = []
     current = sorted_tads.iloc[0].to_dict()
@@ -289,8 +293,8 @@ def merge_tads(
     for i in range(1, len(sorted_tads)):
         row = sorted_tads.iloc[i]
         
-        # Check if overlapping or adjacent
-        if row['start'] <= current['end']:
+        if (pd.notna(row['chrom']) and pd.notna(current['chrom']) and
+            row['chrom'] == current['chrom'] and row['start'] <= current['end']):
             # Merge by extending current
             current['end'] = max(current['end'], row['end'])
             

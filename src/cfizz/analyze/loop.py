@@ -10,6 +10,8 @@ import pandas as pd
 from typing import Optional, Tuple, List, Dict, Any
 import warnings
 
+from cfizz.io.identifiers import read_chromosome
+
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 
@@ -61,7 +63,9 @@ def call_loops_hiccups(
     
     if use_cache and cache_path and os.path.exists(cache_path):
         try:
-            cached_df = pd.read_csv(cache_path)
+            cached_df = pd.read_csv(
+                cache_path, converters={'chrom1': read_chromosome, 'chrom2': read_chromosome},
+            )
             if len(cached_df) > 0:
                 return cached_df
         except Exception:
@@ -484,7 +488,10 @@ def load_loops_data(file_path: str) -> pd.DataFrame:
         'll_fe', 'pvalue2', 'll_q'
     ]
     
-    df = pd.read_csv(file_path, sep='\t', header=None, names=column_names)
+    df = pd.read_csv(
+        file_path, sep='\t', header=None, names=column_names,
+        converters={'chrom1': read_chromosome, 'chrom2': read_chromosome},
+    )
     print(f"    -> Loops数量: {len(df)}")
     
     numeric_cols = ['start1', 'end1', 'start2', 'end2', 'donut_fe', 'donut_q', 'll_fe', 'll_q']
@@ -539,7 +546,7 @@ def find_matching_loops(
     for df in (loops1, loops2):
         df['bin1'] = (df['start1'] // 10000).astype(int)
         df['bin2'] = (df['start2'] // 10000).astype(int)
-        swap_mask = df['bin1'] > df['bin2']
+        swap_mask = df['chrom1'].eq(df['chrom2']) & df['bin1'].gt(df['bin2'])
         df.loc[swap_mask, ['bin1', 'bin2']] = df.loc[swap_mask, ['bin2', 'bin1']].values
         df['loop_key'] = (
             df['chrom1'].astype('string') + '_' +
@@ -550,18 +557,14 @@ def find_matching_loops(
     loops1['matched_idx2'] = None
     loops1['is_stable'] = False
     
-    chroms1 = loops1['chrom1'].unique()
+    anchor_columns = ['chrom1', 'chrom2']
+    groups2 = loops2.groupby(anchor_columns, sort=False)
     matched_indices_2 = set()
     
-    for chrom in chroms1:
-        mask1 = loops1['chrom1'] == chrom
-        mask2 = loops2['chrom1'] == chrom
-        
-        loops1_chrom = loops1[mask1]
-        loops2_chrom = loops2[mask2]
-        
-        if len(loops2_chrom) == 0:
+    for anchors, loops1_chrom in loops1.groupby(anchor_columns, sort=False):
+        if anchors not in groups2.indices:
             continue
+        loops2_chrom = groups2.get_group(anchors)
         
         coords2 = loops2_chrom[['bin1', 'bin2']].values.astype(float)
         tree = cKDTree(coords2)

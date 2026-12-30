@@ -19,6 +19,8 @@ from typing import Optional, Tuple, List, Dict, Any
 import warnings
 from pathlib import Path
 
+from cfizz.io.identifiers import read_chromosome
+
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 
@@ -257,7 +259,7 @@ def create_tad_annotation_fast(tad_file: str, chrom_sizes_file: str, output_file
     logger = logging.getLogger(__name__)
     logger.info(f"正在处理: {tad_file}")
     
-    tad_df = pd.read_csv(tad_file, sep='\t', header=0)
+    tad_df = pd.read_csv(tad_file, sep='\t', converters={'chrom': read_chromosome})
     tad_df['start'] = pd.to_numeric(tad_df['start'])
     tad_df['end'] = pd.to_numeric(tad_df['end'])
     
@@ -269,7 +271,7 @@ def create_tad_annotation_fast(tad_file: str, chrom_sizes_file: str, output_file
                 if len(parts) == 2:
                     chrom_sizes[parts[0]] = int(parts[1])
     
-    chroms = sorted(tad_df['chrom'].unique())
+    chroms = sorted(tad_df['chrom'].dropna().unique())
     all_bins = []
     
     for chrom in chroms:
@@ -345,7 +347,7 @@ def calculate_boundary_context(boundaries: pd.DataFrame) -> pd.DataFrame:
     boundaries['dist_to_downstream'] = np.nan
     boundaries['adaptive_threshold'] = np.nan
     
-    for chrom in boundaries['chrom'].unique():
+    for chrom in boundaries['chrom'].dropna().unique():
         chrom_mask = boundaries['chrom'] == chrom
         chrom_boundaries = boundaries.loc[chrom_mask].sort_values('start')
         
@@ -407,7 +409,7 @@ def generate_dual_direction_pairing(boundaries1: pd.DataFrame, boundaries2: pd.D
 
     def pair_one_direction(b_from, b_to, from_name, to_name):
         paired_details = []
-        for chrom in b_from['chrom'].unique():
+        for chrom in b_from['chrom'].dropna().unique():
             b_from_chrom = b_from[b_from['chrom'] == chrom].sort_values('start')
             b_to_chrom = b_to[b_to['chrom'] == chrom].sort_values('start')
             
@@ -671,8 +673,12 @@ def analyze_single_comparison_window(comparison: str, window_mult: int, output_r
                 return
             
             logger.info(f"\n1. 加载边界数据")
-            treatment_boundaries = pd.read_csv(treatment_boundaries_path, sep='\t')
-            control_boundaries = pd.read_csv(control_boundaries_path, sep='\t')
+            treatment_boundaries = pd.read_csv(
+                treatment_boundaries_path, sep='\t', converters={'chrom': read_chromosome},
+            )
+            control_boundaries = pd.read_csv(
+                control_boundaries_path, sep='\t', converters={'chrom': read_chromosome},
+            )
             
             logger.info(f"  {treatment}: {len(treatment_boundaries)} 个边界")
             logger.info(f"  {control}: {len(control_boundaries)} 个边界")

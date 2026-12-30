@@ -63,7 +63,7 @@ pairs2mcool.sh — pairs.gz -> 多分辨率 mcool + balance(参数化版本)
 
 行为说明:
     1. 3 步流水线:cooler cload pairs -> cooler zoomify -> cooler balance
-    2. skip-if-exists 默认开启:产物存在则跳过该步
+    2. 默认复用比输入更新的产物，且 mcool 的已平衡层级须与指定的数值分辨率及基础分辨率一致
     3. 输入文件:<output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
        该文件应由 fastq2pairs.sh 跑出来
     4. 输出文件:<output-root>/<sample_id>/<sample_id>_<base-res>.cool
@@ -144,7 +144,6 @@ if [[ ! -f "$CHROM_SIZES" ]]; then
     exit 1
 fi
 need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "错误: 未找到依赖命令: $1" >&2; exit 1; }; }
-need_cmd pairtools
 need_cmd cooler
 
 # ==================== 横幅 ====================
@@ -158,22 +157,35 @@ echo "并发样本数:    $MAX_PARALLEL"
 echo "样本列表:      ${SAMPLES[*]}"
 echo ""
 
-# ==================== skip 检查辅助 ====================
-should_run() {
-    local outfile="$1"
-    if [[ "$OVERWRITE" -eq 1 ]]; then
-        return 0
-    fi
-    if [[ -f "$outfile" ]]; then
-        return 1
-    fi
-    return 0
+# 复用时，mcool 层级须与指定分辨率和 zoomify 保留的基础分辨率一致。
+mcool_matches_request() {
+    local mcool="$1" paths path resolution expected actual
+    local positive_bp='[[:space:]]*\+?0*([1-9][0-9]*)[[:space:]]*'
+    local -a requested layers
+
+    # 级数语法交给 zoomify 解析。read 会忽略末尾的逗号，因此先检查。
+    [[ -n "$RESOLUTIONS" && "$RESOLUTIONS" != *, ]] || return 1
+    IFS=, read -r -a requested <<< "${RESOLUTIONS//$'\n'/ }"
+    for resolution in "$BASE_RESOLUTION" "${requested[@]}"; do
+        [[ "$resolution" =~ ^$positive_bp$ ]] || return 1
+        layers+=("${mcool}::/resolutions/${BASH_REMATCH[1]}")
+    done
+
+    paths=$(cooler ls "$mcool") || return 1
+    expected=$(printf '%s\n' "${layers[@]}" | LC_ALL=C sort -u) || return 1
+    actual=$(LC_ALL=C sort <<< "$paths") || return 1
+    [[ "$actual" == "$expected" ]] || return 1
+
+    # 旧版本可能在平衡所有分辨率之前留下 mcool 文件。
+    while IFS= read -r path; do
+        cooler balance --check "$path" >/dev/null || return 1
+    done <<< "$paths"
 }
 
 # ==================== 单样本处理函数 ====================
 # 路径派生约定:pairtools 文件在 <output-root>/<sample_id>/pairtools/
 #              cool / mcool 输出到 <output-root>/<sample_id>/(即同根的 sample 子目录)
-process_sample() {
+process_sample() (
     local sample_id="$1"
     local input_dir="${OUTPUT_ROOT}/${sample_id}/pairtools"
     local output_dir="${OUTPUT_ROOT}/${sample_id}"
@@ -192,40 +204,57 @@ process_sample() {
     # 确保 cool / mcool 输出目录存在
     mkdir -p "$output_dir"
 
-    # ---------- 步骤 1: 生成 1000bp cool 文件 ----------
     local bins_spec="${CHROM_SIZES}:${BASE_RESOLUTION}"
-    local out_cool="${output_dir}/${sample_id}_${BASE_RESOLUTION}.cool"
+    local filename="${sample_id}_${BASE_RESOLUTION}"
+    local out_cool="$output_dir/$filename.cool"
+    local out_mcool="$output_dir/$filename.mcool"
+    local rebuild_cool=0
 
-    if should_run "$out_cool"; then
-        echo "[$sample_id] cooler cload pairs -c1 2 -p1 3 -c2 4 -p2 5 ${bins_spec} -> ${out_cool}"
-        cooler cload pairs -c1 2 -p1 3 -c2 4 -p2 5 "$bins_spec" "$input_pairs" "$out_cool"
-    else
-        echo "[$sample_id] cool 文件已存在,跳过 cload"
+    if [[ "$OVERWRITE" -eq 1 || ! -s "$out_cool" || "$input_pairs" -nt "$out_cool" || "$CHROM_SIZES" -nt "$out_cool" ]]; then
+        rebuild_cool=1
     fi
-
-    # ---------- 步骤 2: 生成 mcool(多分辨率) ----------
-    local mcool_file="${output_dir}/${sample_id}_${BASE_RESOLUTION}.mcool"
-
-    if should_run "$mcool_file"; then
-        echo "[$sample_id] cooler zoomify --resolutions $RESOLUTIONS -o $mcool_file $out_cool"
-        cooler zoomify --resolutions "$RESOLUTIONS" -o "$mcool_file" "$out_cool"
+    if [[ "$rebuild_cool" -eq 0 && -s "$out_mcool" && ! "$out_cool" -nt "$out_mcool" && ! "$input_pairs" -nt "$out_mcool" ]] &&
+        mcool_matches_request "$out_mcool"; then
+        echo "[$sample_id] cool 和 mcool 文件已存在,跳过"
     else
-        echo "[$sample_id] mcool 文件已存在,跳过 zoomify"
-    fi
+        local workdir cool_input="$out_cool" staged_mcool paths path
+        workdir=$(mktemp -d "$output_dir/.pairs2mcool.XXXXXXXX")
+        trap 'rm -rf -- "$workdir"' EXIT
+        staged_mcool="$workdir/$filename.mcool"
 
-    # ---------- 步骤 3: balance(逐分辨率) ----------
-    echo "[$sample_id] 开始 balance..."
-    for path in $(cooler ls "$mcool_file"); do
-        # balance 加 --force 才能在已 balance 上重做;但默认行为保留为:产物 <bin-size>.cool 上有
-        # 一个 .bal 之类的副作用文件,cooler balance 检测已 balance 时会跳过。这里保持原版行为。
-        echo "[$sample_id] 执行: cooler balance --force $path (已有则可能提示)"
-        cooler balance --force "$path" 2>/dev/null || cooler balance "$path"
-    done
+        # ---------- 步骤 1: 生成基础分辨率 cool 文件 ----------
+        if (( rebuild_cool )); then
+            cool_input="$workdir/$filename.cool"
+            echo "[$sample_id] 执行 cooler cload pairs"
+            cooler cload pairs -c1 2 -p1 3 -c2 4 -p2 5 "$bins_spec" "$input_pairs" "$cool_input"
+        else
+            echo "[$sample_id] cool 文件已存在,跳过 cload"
+        fi
+
+        # ---------- 步骤 2: 生成 mcool(多分辨率) ----------
+        echo "[$sample_id] 执行 cooler zoomify --resolutions $RESOLUTIONS"
+        cooler zoomify --resolutions "$RESOLUTIONS" -o "$staged_mcool" "$cool_input"
+
+        # ---------- 步骤 3: balance(逐分辨率) ----------
+        paths=$(cooler ls "$staged_mcool")
+        if [[ -z "$paths" ]]; then
+            echo "错误: cooler zoomify 未生成任何矩阵: $sample_id" >&2
+            return 1
+        fi
+        while IFS= read -r path; do
+            cooler balance --force --nproc "$NPROC" "$path"
+        done <<< "$paths"
+
+        if (( rebuild_cool )); then
+            mv -f -- "$cool_input" "$out_cool"
+        fi
+        mv -f -- "$staged_mcool" "$out_mcool"
+    fi
 
     echo "[$sample_id] 完成!"
-    echo "[$sample_id] 输出: $mcool_file"
+    echo "[$sample_id] 输出: $out_mcool"
     echo ""
-}
+)
 
 # ==================== 并发控制 ====================
 wait_for_slot() {
@@ -242,17 +271,25 @@ wait_for_slot() {
 
 # ==================== 主循环 ====================
 echo "=== 阶段 1:生成 cool 和 mcool ==="
+SAMPLE_PIDS=()
+FAILED=0
 for sample_id in "${SAMPLES[@]}"; do
     if (( MAX_PARALLEL > 1 )); then
         wait_for_slot "$MAX_PARALLEL"
-        ( process_sample "$sample_id" ) &
+        process_sample "$sample_id" &
+        SAMPLE_PIDS+=("$!")
     else
         process_sample "$sample_id"
     fi
 done
 
-if (( MAX_PARALLEL > 1 )); then
-    wait
+for pid in "${SAMPLE_PIDS[@]}"; do
+    if ! wait "$pid"; then
+        FAILED=1
+    fi
+done
+if (( FAILED )); then
+    exit 1
 fi
 
 echo "=== 全部完成 ==="

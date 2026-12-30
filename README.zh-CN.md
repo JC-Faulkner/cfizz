@@ -61,7 +61,7 @@ cfizz 是一个面向染色质构象捕获（Hi-C/Micro-C）数据的 Python 库
 
 ## 安装
 
-cfizz 需要 **Python ≥ 3.9**。推荐用 micromamba（或 conda）创建环境，再用 pip 安装本体。
+推荐在 Linux 上用 Micromamba 或 Conda 安装本仓库版本。环境文件指定 **Python 3.12**、**NumPy 2.5.5** 和 **pysam 0.23.3**。请先准备 Git 和 C/C++ 编译器。
 
 ### 1. 创建 conda 环境
 
@@ -71,35 +71,21 @@ micromamba env create -f environment.yml
 micromamba activate cfizz
 ```
 
-conda 环境使用 Python 3.12 和 NumPy 1.26。安装 cfizz 前，请先安装自建的 cooltools 0.8.0。
+使用 Conda 时，执行 `conda env create -f environment.yml` 和 `conda activate cfizz`。
+
+### 2. 从源码构建本地依赖并安装 cfizz
 
 ```bash
-python -m pip install "cooltools @ git+https://github.com/JC-Faulkner/cooltools.git@6ccc2991faa20d209cd8b48a753713c6d9e0449c"
+python ci/prepare_sources.py ../cfizz-sources
+python -m pip install --no-build-isolation --no-deps \
+  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-请参阅[双版本环境验证和使用示例](docs/compatibility.md)以及[本机适配说明](docs/compartment_0.8.0.md)。
-验证脚本在独立环境中测试 NumPy 1.26 和 2.5，并检查实际安装的 wheel。TAD 和 APA 支持分批聚合，
-区室分析支持缓存校验及重复样本对照。
+第一条命令的输出目录必须尚未创建。请从上述目录安装 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0，以使用本仓库补丁。安装参数让构建过程使用当前环境中的 NumPy 和 pysam，并保留已安装的依赖。`requirements.txt` 补充 `hicpeaks`（提供 loop 检测所需的 `pyHICCUPS`）和绘图文字避让所需的 `adjustText`。
 
-### 2. 安装 pip 补充依赖
-
-```bash
-pip install -r requirements.txt
-```
-
-`requirements.txt` 包含 `hicpeaks`（提供 `pyHICCUPS` CLI，Loop calling 需要）和 `adjustText`（可选的绘图文本避让）。
-
-### 3. 安装 cfizz 本体
-
-```bash
-pip install -e .
-```
-
-如果需要 BigWig 支持（7_x 多组学图），安装可选依赖：
-
-```bash
-pip install -e ".[all]"
-```
+离线准备源码、修复 pandas 3 分组警告的 Bioframe 0.8.0 补丁，以及 NumPy 1.26.4 和 2.5.5 的 CI 检查方法见[兼容性指南](docs/compatibility.md)。
 
 ### 验证安装
 
@@ -107,17 +93,12 @@ pip install -e ".[all]"
 # cfizz 本体
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-# 核心依赖
-python -c "import cooler, cooltools; print('core deps ok')"
-
-# BigWig 支持（可选）
-python -c "import pyBigWig; print('bigwig ok')"
+python -c "import cooler, cooltools, pairtools, pyBigWig"
+python -m pip check
 
 # Loop calling（5_1 需要）
-which pyHICCUPS && pyHICCUPS --version
+command -v pyHICCUPS && pyHICCUPS --version
 ```
-
-> 直接从源码运行时，`examples/` 下的脚本会自动把 `src/` 加入 `sys.path`，不安装也可以跑；但正式使用建议执行 `pip install -e .`。
 
 ## 快速开始
 

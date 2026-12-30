@@ -1,0 +1,2522 @@
+diff --git a/MANIFEST.in b/MANIFEST.in
+index 4f9ee36..91978fa 100644
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -1,2 +1,3 @@
+-include *.h
+-include **/*.h
++include pyBigWig.c pyBigWig.h
++include libBigWig/*.c libBigWig/*.h libBigWig/LICENSE
++include pyBigWigTest/*.bw pyBigWigTest/*.bigBed
+diff --git a/README.md b/README.md
+index 3f0767f..f2a25ee 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,17 @@
+-[![PyPI version](https://badge.fury.io/py/pyBigWig.svg)](https://badge.fury.io/py/pyBigWig) [![Travis-CI status](https://travis-ci.org/deeptools/pyBigWig.svg?branch=master)](https://travis-ci.org/dpryan79/pyBigWig.svg?branch=master) [![bioconda-badge](https://img.shields.io/badge/install%20with-bioconda-brightgreen.svg)](http://bioconda.github.io) [![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.45238.svg)](http://dx.doi.org/10.5281/zenodo.45238)
++# pyBigWig 0.4.0 for cfizz
++
++This locally maintained build derives from [pyBigWig 0.3.30](https://pypi.org/project/pyBigWig/0.3.30/).
++The version number identifies the local build. The upstream source archive has SHA-256
++`0aadc9c43969c4cde2cd502902fe7931ba5e851462862e6c25d15758811ec6e0`.
++
++This build checks array shape, byte order, 32-bit coordinate limits and the
++order of appended batches. It supports noncontiguous arrays and NumPy 2
++StringDType chromosome names. Native contiguous uint32 coordinates and
++float32 scores use bulk copies. NumPy views of read buffers retain their
++storage after the track closes. Newly written fixed-step blocks with overlapping
++spans include the full final interval in their index. HTTPS uses libcurl's default certificate
++checks. Configure a trusted CA bundle when reading a private server.
+ 
+-# pyBigWig
+ A python extension, written in C, for quick access to bigBed files and access to and creation of bigWig files. This extension uses [libBigWig](https://github.com/dpryan79/libBigWig) for local and remote file access.
+ 
+ Table of Contents
+@@ -29,22 +40,16 @@ Table of Contents
+   * [Galaxy](#galaxy)
+ 
+ # Installation
+-You can install this extension directly from github with:
+-
+-    pip install pyBigWig
+-
+-or with conda
+-
+-    conda install pybigwig -c conda-forge -c bioconda
++Build from this checkout using `python -m pip install .`. The isolated build uses NumPy 2.x headers.
++For an offline build with NumPy 2.x and setuptools 77.0.3 or later already installed, use
++`python -m pip wheel --no-deps --no-build-isolation .`.
+ 
+ ## Requirements
+ 
+-The follow non-python requirements must be installed:
+-
+- - libcurl (and the `curl-config` config)
+- - zlib
+-
+-The headers and libraries for these are required.
++Use Python 3.9 or newer, NumPy 1.26 or 2.x, a C compiler and zlib development files.
++Remote access requires libcurl development files and `curl-config` on the build PATH.
++Check `pyBigWig.remote` after installation. Run the tests with
++`python -m pytest pyBigWigTest/test*.py`.
+ 
+ # Usage
+ Basic usage is as follows:
+@@ -279,7 +284,7 @@ A file can be closed with a simple `bw.close()`, as is commonly done with other
+ 
+ # Numpy
+ 
+-As of version 0.3.0, pyBigWig supports input of coordinates using numpy integers and vectors in some functions **if numpy was installed prior to installing pyBigWig**. To determine if pyBigWig was installed with numpy support by checking the `numpy` accessor:
++This build always includes NumPy support. Check the module flag with
+ 
+     >>> import pyBigWig
+     >>> pyBigWig.numpy
+diff --git a/libBigWig/bwWrite.c b/libBigWig/bwWrite.c
+index 1a9c7a9..a28d3ed 100644
+--- a/libBigWig/bwWrite.c
++++ b/libBigWig/bwWrite.c
+@@ -316,10 +316,19 @@ static int flushBuffer(bigWigFile_t *fp) {
+     if(!fp->writeBuffer->l) return 0;
+     if(!wb->ltype) return 0;
+ 
++    // The fixed-step cursor points at the next start. Overlapping spans
++    // extend past that cursor, but must not shift the next block's start.
++    uint32_t blockEnd = wb->end;
++    if(wb->ltype == 3 && wb->span > wb->step && wb->l > 24) {
++        uint32_t extra = wb->span - wb->step;
++        if(extra > UINT32_MAX - blockEnd) return 3;
++        blockEnd += extra;
++    }
++
+     //Fill in the header
+     if(!memcpy((char*)wb->p, &(wb->tid), sizeof(uint32_t))) return 1;
+     if(!memcpy((char*)wb->p+4, &(wb->start), sizeof(uint32_t))) return 2;
+-    if(!memcpy((char*)wb->p+8, &(wb->end), sizeof(uint32_t))) return 3;
++    if(!memcpy((char*)wb->p+8, &blockEnd, sizeof(uint32_t))) return 3;
+     if(!memcpy((char*)wb->p+12, &(wb->step), sizeof(uint32_t))) return 4;
+     if(!memcpy((char*)wb->p+16, &(wb->span), sizeof(uint32_t))) return 5;
+     if(!memcpy((char*)wb->p+20, &(wb->ltype), sizeof(uint8_t))) return 6;
+@@ -352,7 +361,7 @@ static int flushBuffer(bigWigFile_t *fp) {
+     }
+ 
+     //Add an entry into the index
+-    if(addIndexEntry(fp, wb->tid, wb->tid, wb->start, wb->end, bwTell(fp)-sz, sz)) return 11;
++    if(addIndexEntry(fp, wb->tid, wb->tid, wb->start, blockEnd, bwTell(fp)-sz, sz)) return 11;
+ 
+     wb->nBlocks++;
+     wb->l = 24;
+diff --git a/libBigWig/io.c b/libBigWig/io.c
+index 96c0565..ebd61dc 100644
+--- a/libBigWig/io.c
++++ b/libBigWig/io.c
+@@ -13,12 +13,14 @@ size_t GLOBAL_DEFAULTBUFFERSIZE;
+ 
+ #ifndef NOCURL
+ uint64_t getContentLength(const URL_t *URL) {
++#if LIBCURL_VERSION_NUM >= 0x073700
++    curl_off_t size;
++    CURLcode result = curl_easy_getinfo(URL->x.curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &size);
++#else
+     double size;
+-    if(curl_easy_getinfo(URL->x.curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &size) != CURLE_OK) {
+-        return 0;
+-    }
+-    if(size== -1.0) return 0;
+-    return (uint64_t) size;
++    CURLcode result = curl_easy_getinfo(URL->x.curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &size);
++#endif
++    return result == CURLE_OK && size >= 0 ? (uint64_t)size : 0;
+ }
+ 
+ //Fill the buffer, note that URL may be left in an unusable state on error!
+@@ -239,15 +241,6 @@ URL_t *urlOpen(const char *fname, CURLcode (*callBack)(CURL*), const char *mode)
+                 fprintf(stderr, "[urlOpen] Couldn't set CURLOPT_WRITEDATA!\n");
+                 goto error;
+             }
+-            //Ignore certificate errors with https, libcurl just isn't reliable enough with conda
+-            if(curl_easy_setopt(URL->x.curl, CURLOPT_SSL_VERIFYPEER, 0) != CURLE_OK) {
+-                fprintf(stderr, "[urlOpen] Couldn't set CURLOPT_SSL_VERIFYPEER to 0!\n");
+-                goto error;
+-            }
+-            if(curl_easy_setopt(URL->x.curl, CURLOPT_SSL_VERIFYHOST, 0) != CURLE_OK) {
+-                fprintf(stderr, "[urlOpen] Couldn't set CURLOPT_SSL_VERIFYHOST to 0!\n");
+-                goto error;
+-            }
+             if(callBack) {
+                 code = callBack(URL->x.curl);
+                 if(code != CURLE_OK) {
+diff --git a/pyBigWig.c b/pyBigWig.c
+index 34a636f..c09a614 100644
+--- a/pyBigWig.c
++++ b/pyBigWig.c
+@@ -1,197 +1,179 @@
+ #include <Python.h>
++#include <float.h>
+ #include <inttypes.h>
+ #include "pyBigWig.h"
+ 
++static int isNumeric(PyObject *obj);
++static uint32_t Numeric2Uint(PyObject *obj);
++
+ #ifdef WITHNUMPY
+-#include <float.h>
+ #include "numpy/npy_common.h"
+ #include "numpy/halffloat.h"
+ #include "numpy/ndarrayobject.h"
+-#include "numpy/arrayscalars.h"
+-
+-int lsize = NPY_SIZEOF_LONG;
+-
+-//Raises an exception on error, which should be checked
+-uint32_t getNumpyU32(PyArrayObject *obj, Py_ssize_t i) {
+-    int dtype;
+-    char *p;
+-    uint32_t o = 0;
+-    npy_intp stride;
+-
+-    //Get the dtype
+-    dtype = PyArray_TYPE(obj);
+-    //Get the stride
+-    stride = PyArray_STRIDE(obj, 0);
+-    p = PyArray_BYTES(obj) + i*stride;
+-
+-    switch(dtype) {
+-    case NPY_INT8:
+-        if(((int8_t *) p)[0] < 0) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received an integer < 0!\n");
+-            goto error;
+-        }
+-        o += ((int8_t *) p)[0];
+-        break;
+-    case NPY_INT16:
+-        if(((int16_t *) p)[0] < 0) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received an integer < 0!\n");
+-            goto error;
+-        }
+-        o += ((int16_t *) p)[0];
+-        break;
+-    case NPY_INT32:
+-        if(((int32_t *) p)[0] < 0) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received an integer < 0!\n");
+-            goto error;
++
++static uint32_t getNumpyU32(PyArrayObject *array, Py_ssize_t i) {
++    const char *item = PyArray_GETPTR1(array, i);
++    int64_t signedValue;
++    uint64_t value;
++
++    if(!PyArray_ISNOTSWAPPED(array)) {
++        PyObject *scalar = PyArray_GETITEM(array, item);
++        if(!scalar) return 0;
++        uint32_t result = Numeric2Uint(scalar);
++        Py_DECREF(scalar);
++        return result;
++    }
++
++    // Read through memcpy so unaligned views are safe too.
++#define READ_INTEGER(dtype, ctype, target) \
++    case dtype: { \
++        ctype element; \
++        memcpy(&element, item, sizeof(element)); \
++        target = element; \
++        break; \
++    }
++
++    if(PyArray_ISUNSIGNED(array)) {
++        switch(PyArray_TYPE(array)) {
++            READ_INTEGER(NPY_UBYTE, npy_ubyte, value)
++            READ_INTEGER(NPY_USHORT, npy_ushort, value)
++            READ_INTEGER(NPY_UINT, npy_uint, value)
++            READ_INTEGER(NPY_ULONG, npy_ulong, value)
++            READ_INTEGER(NPY_ULONGLONG, npy_ulonglong, value)
++            default:
++                PyErr_SetString(PyExc_RuntimeError, "Expected a NumPy integer array!");
++                return 0;
+         }
+-        o += ((int32_t *) p)[0];
+-        break;
+-    case NPY_INT64:
+-        if(((int64_t *) p)[0] < 0) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received an integer < 0!\n");
+-            goto error;
++    } else {
++        switch(PyArray_TYPE(array)) {
++            READ_INTEGER(NPY_BYTE, npy_byte, signedValue)
++            READ_INTEGER(NPY_SHORT, npy_short, signedValue)
++            READ_INTEGER(NPY_INT, npy_int, signedValue)
++            READ_INTEGER(NPY_LONG, npy_long, signedValue)
++            READ_INTEGER(NPY_LONGLONG, npy_longlong, signedValue)
++            default:
++                PyErr_SetString(PyExc_RuntimeError, "Expected a NumPy integer array!");
++                return 0;
+         }
+-        o += ((int64_t *) p)[0];
+-        break;
+-    case NPY_UINT8:
+-        o += ((uint8_t *) p)[0];
+-        break;
+-    case NPY_UINT16:
+-        o += ((uint16_t *) p)[0];
+-        break;
+-    case NPY_UINT32:
+-        o += ((uint32_t *) p)[0];
+-        break;
+-    case NPY_UINT64:
+-        if(((uint64_t *) p)[0] > (uint32_t) -1) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received an integer larger than possible for a 32bit unsigned integer!\n");
+-            goto error;
++        if(signedValue < 0) {
++            PyErr_SetString(PyExc_RuntimeError, "Coordinate out of range for a 32-bit unsigned integer!");
++            return 0;
+         }
+-        o += ((uint64_t *) p)[0];
+-        break;
+-    default:
+-        PyErr_SetString(PyExc_RuntimeError, "Received unknown data type for conversion to uint32_t!\n");
+-        goto error;
+-        break;
++        value = (uint64_t) signedValue;
+     }
+-    return o;
+-
+-error:
+-    return 0;
+-};
++#undef READ_INTEGER
+ 
+-long getNumpyL(PyObject *obj) {
+-    short s;
+-    int i;
+-    long l;
+-    long long ll;
+-    unsigned short us;
+-    unsigned int ui;
+-    unsigned long ul;
+-    unsigned long long ull;
+-    
+-    if(!PyArray_IsIntegerScalar(obj)) {
+-        PyErr_SetString(PyExc_RuntimeError, "Received non-Integer scalar type for conversion to long!\n");
++    if(value > UINT32_MAX) {
++        PyErr_SetString(PyExc_RuntimeError, "Coordinate out of range for a 32-bit unsigned integer!");
+         return 0;
+     }
++    return (uint32_t) value;
++}
+ 
+-    if(PyArray_IsScalar(obj, Short)) {
+-        s = ((PyShortScalarObject *)obj)->obval;
+-        l = s;
+-    } else if(PyArray_IsScalar(obj, Int)) {
+-        i = ((PyLongScalarObject *)obj)->obval;
+-        l = i;
+-    } else if(PyArray_IsScalar(obj, Long)) {
+-        l = ((PyLongScalarObject *)obj)->obval;
+-    } else if(PyArray_IsScalar(obj, LongLong)) {
+-        ll = ((PyLongScalarObject *)obj)->obval;
+-        l = ll;
+-    } else if(PyArray_IsScalar(obj, UShort)) {
+-        us = ((PyLongScalarObject *)obj)->obval;
+-        l = us;
+-    } else if(PyArray_IsScalar(obj, UInt)) {
+-        ui = ((PyLongScalarObject *)obj)->obval;
+-        l = ui;
+-    } else if(PyArray_IsScalar(obj, ULong)) {
+-        ul = ((PyLongScalarObject *)obj)->obval;
+-        l = ul;
+-    } else if(PyArray_IsScalar(obj, ULongLong)) {
+-        ull = ((PyLongScalarObject *)obj)->obval;
+-        l = ull;
++static float getNumpyF(PyArrayObject *array, Py_ssize_t i) {
++    const char *item = PyArray_GETPTR1(array, i);
++    int dtype = PyArray_TYPE(array);
++    double value;
++
++    if(!PyArray_ISNOTSWAPPED(array)) {
++        PyObject *scalar = PyArray_GETITEM(array, item);
++        if(!scalar) return 0.0f;
++        value = PyFloat_AsDouble(scalar);
++        Py_DECREF(scalar);
++        if(PyErr_Occurred()) return 0.0f;
+     } else {
+-        PyErr_SetString(PyExc_RuntimeError, "Received unknown scalar type for conversion to long!\n");
+-        return 0;
++        switch(dtype) {
++            case NPY_FLOAT16: {
++                npy_half element;
++                memcpy(&element, item, sizeof(element));
++                return npy_half_to_float(element);
++            }
++            case NPY_FLOAT32: {
++                float element;
++                memcpy(&element, item, sizeof(element));
++                return element;
++            }
++            case NPY_FLOAT64:
++                memcpy(&value, item, sizeof(value));
++                break;
++            default:
++                PyErr_SetString(PyExc_RuntimeError, "Expected a NumPy float16, float32 or float64 array!");
++                return 0.0f;
++        }
+     }
++    if(dtype == NPY_FLOAT64 && (value > FLT_MAX || value < -FLT_MAX)) {
++        PyErr_SetString(PyExc_RuntimeError, "Received a floating point value out of range for a 32-bit float!");
++        return 0.0f;
++    }
++    return (float) value;
++}
+ 
+-    return l;
++static int isNumpyValueArray(PyArrayObject *array) {
++    int dtype = PyArray_TYPE(array);
++    return dtype == NPY_FLOAT16 || dtype == NPY_FLOAT32 || dtype == NPY_FLOAT64;
+ }
+ 
+-//Raises an exception on error, which should be checked
+-float getNumpyF(PyArrayObject *obj, Py_ssize_t i) {
+-    int dtype;
+-    char *p;
+-    float o = 0.0;
+-    npy_intp stride;
+-
+-    //Get the dtype
+-    dtype = PyArray_TYPE(obj);
+-    //Get the stride
+-    stride = PyArray_STRIDE(obj, 0);
+-    p = PyArray_BYTES(obj) + i*stride;
+-
+-    switch(dtype) {
+-    case NPY_FLOAT16:
+-        return npy_half_to_float(((npy_half*)p)[0]);
+-    case NPY_FLOAT32:
+-        return ((float*)p)[0];
+-    case NPY_FLOAT64:
+-        if(((double*)p)[0] > FLT_MAX) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received a floating point value greater than possible for a 32-bit float!\n");
+-            goto error;
+-        }
+-        if(((double*)p)[0] < -FLT_MAX) {
+-            PyErr_SetString(PyExc_RuntimeError, "Received a floating point value less than possible for a 32-bit float!\n");
+-            goto error;
++static int isNumpyChromosomeArray(PyArrayObject *array) {
++    int dtype = PyArray_TYPE(array);
++#if NPY_ABI_VERSION >= 0x02000000
++    if(dtype == NPY_VSTRING) return 1;
++#endif
++    return dtype == NPY_STRING || dtype == NPY_UNICODE || dtype == NPY_OBJECT;
++}
++
++// The caller owns the returned chromosome name.
++static char *getNumpyStr(PyObject *obj, Py_ssize_t i) {
++    PyObject *scalar = PySequence_GetItem(obj, i);
++    const char *name = NULL;
++    char *copy = NULL;
++    Py_ssize_t length;
++
++    if(!scalar) return NULL;
++#if PY_MAJOR_VERSION >= 3
++    if(PyUnicode_Check(scalar)) {
++        name = PyUnicode_AsUTF8AndSize(scalar, &length);
++    } else
++#endif
++    if(PyBytes_Check(scalar)) {
++        char *bytes;
++        if(!PyBytes_AsStringAndSize(scalar, &bytes, &length)) name = bytes;
++    } else {
++        PyErr_SetString(PyExc_RuntimeError, "Expected a string or bytes chromosome name!");
++    }
++    if(name) {
++        if(memchr(name, '\0', (size_t) length)) {
++            PyErr_SetString(PyExc_RuntimeError, "Chromosome names cannot contain a NUL byte!");
++        } else {
++            copy = malloc((size_t) length + 1);
++            if(copy) memcpy(copy, name, (size_t) length + 1);
++            else PyErr_NoMemory();
+         }
+-        o += ((double*)p)[0];
+-        return o;
+-    default:
+-        PyErr_SetString(PyExc_RuntimeError, "Received unknown data type for conversion to float!\n");
+-        goto error;
+-        break;
+     }
+-    return o;
++    Py_DECREF(scalar);
++    return copy;
++}
+ 
+-error:
+-    return 0;
++static void freeNumpyBuffer(PyObject *capsule) {
++    free(PyCapsule_GetPointer(capsule, "pyBigWig.buffer"));
+ }
+ 
+-//The calling function needs to free the result
+-char *getNumpyStr(PyArrayObject *obj, Py_ssize_t i) {
+-    char *p , *o = NULL;
+-    npy_intp stride, j;
+-    int dtype;
+-
+-    //Get the dtype
+-    dtype = PyArray_TYPE(obj);
+-    //Get the stride
+-    stride = PyArray_STRIDE(obj, 0);
+-    p = PyArray_BYTES(obj) + i*stride;
+-
+-    switch(dtype) {
+-    case NPY_STRING:
+-        o = calloc(1, stride + 1);
+-        strncpy(o, p, stride);
+-        return o;
+-    case NPY_UNICODE:
+-        o = calloc(1, stride/4 + 1);
+-        for(j=0; j<stride/4; j++) o[j] = (char) ((uint32_t*)p)[j];
+-        return o;
+-    default:
+-        PyErr_SetString(PyExc_RuntimeError, "Received unknown data type!\n");
+-        break;
++// Keep libBigWig's malloc allocator paired with free while returning a NumPy view.
++static PyObject *wrapNumpyBuffer(void *data, npy_intp length, int dtype) {
++    PyObject *capsule = PyCapsule_New(data, "pyBigWig.buffer", freeNumpyBuffer);
++    if(!capsule) {
++        free(data);
++        return NULL;
+     }
+-    return NULL;
++    PyObject *array = PyArray_SimpleNewFromData(1, &length, dtype, data);
++    if(!array) {
++        Py_DECREF(capsule);
++        return NULL;
++    }
++    if(PyArray_SetBaseObject((PyArrayObject*) array, capsule) < 0) {
++        Py_DECREF(array);
++        return NULL;
++    }
++    return array;
+ }
+ #endif
+ 
+@@ -215,37 +197,36 @@ PyObject* pyBwEnter(pyBigWigFile_t*self, PyObject *args) {
+     return (PyObject*) self;
+ }
+ 
++static const char *openArgument(PyObject *obj, PyObject **owner) {
++    Py_ssize_t length;
++    if(!PyUnicode_Check(obj)) {
++        *owner = PyObject_Str(obj);
++        if(!*owner) return NULL;
++        obj = *owner;
++    }
++    const char *value = PyUnicode_AsUTF8AndSize(obj, &length);
++    if(value && memchr(value, '\0', (size_t) length)) {
++        PyErr_SetString(PyExc_ValueError, "File names and modes cannot contain a NUL byte!");
++        return NULL;
++    }
++    return value;
++}
++
+ PyObject* pyBwOpen(PyObject *self, PyObject *pyFname) {
+-    char *fname = NULL;
+-    char *mode = "r";
++    const char *fname = NULL;
++    const char *mode = "r";
+     pyBigWigFile_t *pybw;
+     bigWigFile_t *bw = NULL;
+     int errVal = 0;
+-    PyObject *p = NULL, *strp = NULL;
++    PyObject *filenameArg, *modeArg = NULL;
++    PyObject *filenameString = NULL, *modeString = NULL;
+ 
+-    if(!PyArg_ParseTuple(pyFname, "s|s", &fname, &mode)) {
+-        if(PyTuple_Size(pyFname) < 1) {
+-            PyErr_SetString(PyExc_TypeError, "You must provide at least a file name!");
+-            return NULL;
+-        }
+-        p = PyTuple_GetItem(pyFname, 0);
+-        strp = PyObject_Str(p);
+-        if (strp == NULL) {
+-            PyErr_SetString(PyExc_TypeError, "The file name cannot be coerced to a string!");
+-            goto error;
+-        }
+-        fname = PyUnicode_AsUTF8(strp);
+-        Py_DECREF(strp);
+-        if(PyTuple_Size(pyFname) > 1) {
+-            p = PyTuple_GetItem(pyFname, 1);
+-            strp = PyObject_Str(p);
+-            if (strp == NULL) {
+-                PyErr_SetString(PyExc_TypeError, "The mode cannot be coerced to a string!");
+-                goto error;
+-            }
+-            mode = PyUnicode_AsUTF8(strp);
+-            Py_DECREF(strp);
+-        }
++    if(!PyArg_ParseTuple(pyFname, "O|O:open", &filenameArg, &modeArg)) return NULL;
++    fname = openArgument(filenameArg, &filenameString);
++    if(!fname) goto error;
++    if(modeArg) {
++        mode = openArgument(modeArg, &modeString);
++        if(!mode) goto error;
+     }
+     errVal += 1;
+ 
+@@ -276,9 +257,13 @@ PyObject* pyBwOpen(PyObject *self, PyObject *pyFname) {
+     pybw->lastSpan = (uint32_t) -1;
+     pybw->lastStep = (uint32_t) -1;
+     pybw->lastStart = (uint32_t) -1;
++    Py_XDECREF(filenameString);
++    Py_XDECREF(modeString);
+     return (PyObject*) pybw;
+ 
+ error:
++    Py_XDECREF(filenameString);
++    Py_XDECREF(modeString);
+     if(bw) bwClose(bw);
+     if(errVal == 1) {
+         PyErr_SetString(PyExc_RuntimeError, "Received an error during file opening! Unknown error during file opening.");
+@@ -407,12 +392,38 @@ enum bwStatsType char2enum(char *s) {
+     return -1;
+ };
+ 
++static int queryBounds(bigWigFile_t *bw, const char *chrom, PyObject *startObj, PyObject *endObj,
++                       uint32_t *start, uint32_t *end) {
++    long long first = 0, last = -1;
++    if(!bw->cl) goto invalid;
++    uint32_t tid = bwGetTid(bw, chrom);
++    if(tid == UINT32_MAX) goto invalid;
++    if(startObj) {
++        if(!isNumeric(startObj)) goto invalid;
++        first = PyLong_AsLongLong(startObj);
++        if(PyErr_Occurred()) goto invalid;
++    }
++    if(endObj) {
++        if(!isNumeric(endObj)) goto invalid;
++        last = PyLong_AsLongLong(endObj);
++        if(PyErr_Occurred()) goto invalid;
++    }
++    if(last == -1) last = bw->cl->len[tid];
++    if(first < 0 || last <= first || last > bw->cl->len[tid]) goto invalid;
++    *start = (uint32_t) first;
++    *end = (uint32_t) last;
++    return 1;
++
++invalid:
++    PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
++    return 0;
++}
++
+ //Fetch summary statistics, default is the mean of the entire chromosome.
+ static PyObject *pyBwGetStats(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     bigWigFile_t *bw = self->bw;
+     double *val;
+-    uint32_t start, end = -1, tid;
+-    unsigned long startl = 0, endl = -1;
++    uint32_t start, end;
+     static char *kwd_list[] = {"chrom", "start", "end", "type", "nBins", "exact", "numpy", NULL};
+     char *chrom, *type = "mean";
+     PyObject *ret, *exact = Py_False, *starto = NULL, *endo = NULL;
+@@ -442,56 +453,12 @@ static PyObject *pyBwGetStats(pyBigWigFile_t *self, PyObject *args, PyObject *kw
+ 
+     //Check inputs, reset to defaults if nothing was input
+     if(!nBins) nBins = 1; //For some reason, not specifying this overrides the default!
+-    if(!type) type = "mean";
+-    tid = bwGetTid(bw, chrom);
+-
+-    if(starto) {
+-#ifdef WITHNUMPY
+-        if(PyArray_IsScalar(starto, Integer)) {
+-            startl = (long) getNumpyL(starto);
+-        } else 
+-#endif
+-        if(PyLong_Check(starto)) {
+-            startl = PyLong_AsLong(starto);
+-#if PY_MAJOR_VERSION < 3
+-        } else if(PyInt_Check(starto)) {
+-            startl = PyInt_AsLong(starto);
+-#endif
+-        } else {
+-            PyErr_SetString(PyExc_RuntimeError, "The start coordinate must be a number!");
+-            return NULL;
+-        }
+-    }
+-
+-    if(endo) {
+-#ifdef WITHNUMPY
+-        if(PyArray_IsScalar(endo, Integer)) {
+-            endl = (long) getNumpyL(endo);
+-        } else 
+-#endif
+-        if(PyLong_Check(endo)) {
+-            endl = PyLong_AsLong(endo);
+-#if PY_MAJOR_VERSION < 3
+-        } else if(PyInt_Check(endo)) {
+-            endl = PyInt_AsLong(endo);
+-#endif
+-        } else {
+-            PyErr_SetString(PyExc_RuntimeError, "The end coordinate must be a number!");
+-            return NULL;
+-        }
+-    }
+-
+-    if(endl == (unsigned long) -1 && tid != (uint32_t) -1) endl = bw->cl->len[tid];
+-    if(tid == (uint32_t) -1 || startl > end || endl > end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
+-    start = (uint32_t) startl;
+-    end = (uint32_t) endl;
+-    if(end <= start || end > bw->cl->len[tid] || start >= end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
++    if(nBins < 0) {
++        PyErr_SetString(PyExc_RuntimeError, "nBins must be positive!");
+         return NULL;
+     }
++    if(!type) type = "mean";
++    if(!queryBounds(bw, chrom, starto, endo, &start, &end)) return NULL;
+ 
+     if(char2enum(type) == doesNotExist) {
+         PyErr_SetString(PyExc_RuntimeError, "Invalid type!");
+@@ -502,14 +469,13 @@ static PyObject *pyBwGetStats(pyBigWigFile_t *self, PyObject *args, PyObject *kw
+     if(!hasEntries(bw)) {
+ #ifdef WITHNUMPY
+         if(outputNumpy == Py_True) {
+-            val = malloc(sizeof(double)*nBins);
++            npy_intp len = nBins;
++            ret = PyArray_SimpleNew(1, &len, NPY_FLOAT64);
++            if(!ret) return NULL;
++            val = PyArray_DATA((PyArrayObject*) ret);
+             for(i=0; i<nBins; i++) {
+                 val[i] = NPY_NAN;
+             }
+-            npy_intp len = nBins;
+-            ret = PyArray_SimpleNewFromData(1, &len, NPY_FLOAT64, (void *) val);
+-            //This will break if numpy ever stops using malloc!
+-            PyArray_ENABLEFLAGS((PyArrayObject*) ret, NPY_ARRAY_OWNDATA);
+         } else {
+ #endif
+             ret = PyList_New(nBins);
+@@ -537,10 +503,7 @@ static PyObject *pyBwGetStats(pyBigWigFile_t *self, PyObject *args, PyObject *kw
+ 
+ #ifdef WITHNUMPY
+     if(outputNumpy == Py_True) {
+-        npy_intp len = nBins;
+-        ret = PyArray_SimpleNewFromData(1, &len, NPY_FLOAT64, (void *) val);
+-        //This will break if numpy ever stops using malloc!
+-        PyArray_ENABLEFLAGS((PyArrayObject*) ret, NPY_ARRAY_OWNDATA);
++        return wrapNumpyBuffer(val, nBins, NPY_FLOAT64);
+     } else {
+ #endif
+         ret = PyList_New(nBins);
+@@ -568,8 +531,7 @@ static PyObject *pyBwGetValues(pyBigWigFile_t *self, PyObject *args) {
+ #endif
+     bigWigFile_t *bw = self->bw;
+     int i;
+-    uint32_t start, end = -1, tid;
+-    unsigned long startl, endl;
++    uint32_t start, end;
+     char *chrom;
+     PyObject *ret, *starto = NULL, *endo = NULL;
+     bwOverlappingIntervals_t *o;
+@@ -579,6 +541,11 @@ static PyObject *pyBwGetValues(pyBigWigFile_t *self, PyObject *args) {
+         return NULL;
+     }
+ 
++    if(bw->isWrite == 1) {
++        PyErr_SetString(PyExc_RuntimeError, "Values cannot be accessed in files opened for writing!");
++        return NULL;
++    }
++
+     if(bw->type == 1) {
+         PyErr_SetString(PyExc_RuntimeError, "bigBed files have no values! Use 'entries' instead.");
+         return NULL;
+@@ -596,52 +563,7 @@ static PyObject *pyBwGetValues(pyBigWigFile_t *self, PyObject *args) {
+         return NULL;
+     }
+ 
+-    tid = bwGetTid(bw, chrom);
+-
+-#ifdef WITHNUMPY
+-    if(PyArray_IsScalar(starto, Integer)) {
+-        startl = (long) getNumpyL(starto);
+-    } else
+-#endif
+-    if(PyLong_Check(starto)) {
+-        startl = PyLong_AsLong(starto);
+-#if PY_MAJOR_VERSION < 3
+-    } else if(PyInt_Check(starto)) {
+-        startl = PyInt_AsLong(starto);
+-#endif
+-    } else {
+-        PyErr_SetString(PyExc_RuntimeError, "The start coordinate must be a number!");
+-        return NULL;
+-    }
+-
+-#ifdef WITHNUMPY
+-    if(PyArray_IsScalar(endo, Integer)) {
+-        endl = (long) getNumpyL(endo);
+-    } else
+-#endif
+-    if(PyLong_Check(endo)) {
+-        endl = PyLong_AsLong(endo);
+-#if PY_MAJOR_VERSION < 3
+-    } else if(PyInt_Check(endo)) {
+-        endl = PyInt_AsLong(endo);
+-#endif
+-    } else {
+-        PyErr_SetString(PyExc_RuntimeError, "The end coordinate must be a number!");
+-        return NULL;
+-    }
+-
+-    if(endl == (unsigned long) -1 && tid != (uint32_t) -1) endl = bw->cl->len[tid];
+-    if(tid == (uint32_t) -1 || startl > end || endl > end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
+-
+-    start = (uint32_t) startl;
+-    end = (uint32_t) endl;
+-    if(end <= start || end > bw->cl->len[tid] || start >= end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
++    if(!queryBounds(bw, chrom, starto, endo, &start, &end)) return NULL;
+ 
+     if(!hasEntries(self->bw)) {
+ #ifdef WITHNUMPY
+@@ -665,12 +587,10 @@ static PyObject *pyBwGetValues(pyBigWigFile_t *self, PyObject *args) {
+ #ifdef WITHNUMPY
+     if(outputNumpy == Py_True) {
+         npy_intp len = end - start;
+-        ret = PyArray_SimpleNewFromData(1, &len, NPY_FLOAT, (void *) o->value);
+-        //This will break if numpy ever stops using malloc!
+-        PyArray_ENABLEFLAGS((PyArrayObject*) ret, NPY_ARRAY_OWNDATA);
+-        free(o->start);
+-        free(o->end);
+-        free(o);
++        float *data = o->value;
++        o->value = NULL;
++        bwDestroyOverlappingIntervals(o);
++        return wrapNumpyBuffer(data, len, NPY_FLOAT);
+     } else {
+ #endif
+         ret = PyList_New(end-start);
+@@ -685,8 +605,7 @@ static PyObject *pyBwGetValues(pyBigWigFile_t *self, PyObject *args) {
+ 
+ static PyObject *pyBwGetIntervals(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     bigWigFile_t *bw = self->bw;
+-    uint32_t start, end = -1, tid, i;
+-    unsigned long startl = 0, endl = -1;
++    uint32_t start, end, i;
+     static char *kwd_list[] = {"chrom", "start", "end", NULL};
+     bwOverlappingIntervals_t *intervals = NULL;
+     char *chrom;
+@@ -712,56 +631,7 @@ static PyObject *pyBwGetIntervals(pyBigWigFile_t *self, PyObject *args, PyObject
+         return NULL;
+     }
+ 
+-    //Sanity check
+-    tid = bwGetTid(bw, chrom);
+-    if(endl == (unsigned long) -1 && tid != (uint32_t) -1) endl = bw->cl->len[tid];
+-    if(tid == (uint32_t) -1 || startl > end || endl > end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
+-
+-    if(starto) {
+-#ifdef WITHNUMPY
+-        if(PyArray_IsScalar(starto, Integer)) {
+-            startl = (long) getNumpyL(starto);
+-        } else
+-#endif
+-        if(PyLong_Check(starto)) {
+-            startl = PyLong_AsLong(starto);
+-#if PY_MAJOR_VERSION < 3
+-        } else if(PyInt_Check(starto)) {
+-            startl = PyInt_AsLong(starto);
+-#endif
+-        } else {
+-            PyErr_SetString(PyExc_RuntimeError, "The start coordinate must be a number!");
+-            return NULL;
+-        }
+-    }
+-
+-    if(endo) {
+-#ifdef WITHNUMPY
+-        if(PyArray_IsScalar(endo, Integer)) {
+-            endl = (long) getNumpyL(endo);
+-        } else
+-#endif
+-        if(PyLong_Check(endo)) {
+-            endl = PyLong_AsLong(endo);
+-#if PY_MAJOR_VERSION < 3
+-        } else if(PyInt_Check(endo)) {
+-            endl = PyInt_AsLong(endo);
+-#endif
+-        } else {
+-            PyErr_SetString(PyExc_RuntimeError, "The end coordinate must be a number!");
+-            return NULL;
+-        }
+-    }
+-
+-    start = (uint32_t) startl;
+-    end = (uint32_t) endl;
+-    if(end <= start || end > bw->cl->len[tid] || start >= end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
++    if(!queryBounds(bw, chrom, starto, endo, &start, &end)) return NULL;
+ 
+     //Check for empty files
+     if(!hasEntries(bw)) {
+@@ -776,13 +646,18 @@ static PyObject *pyBwGetIntervals(pyBigWigFile_t *self, PyObject *args, PyObject
+         return NULL;
+     }
+     if(!intervals->l) {
++        bwDestroyOverlappingIntervals(intervals);
+         Py_INCREF(Py_None);
+         return Py_None;
+     }
+ 
+     ret = PyTuple_New(intervals->l);
++    if(!ret) {
++        bwDestroyOverlappingIntervals(intervals);
++        return NULL;
++    }
+     for(i=0; i<intervals->l; i++) {
+-        if(PyTuple_SetItem(ret, i, Py_BuildValue("(iif)", intervals->start[i], intervals->end[i], intervals->value[i]))) {
++        if(PyTuple_SetItem(ret, i, Py_BuildValue("(IIf)", (unsigned int) intervals->start[i], (unsigned int) intervals->end[i], intervals->value[i]))) {
+             Py_DECREF(ret);
+             bwDestroyOverlappingIntervals(intervals);
+             PyErr_SetString(PyExc_RuntimeError, "An error occurred while constructing the output tuple!");
+@@ -795,22 +670,15 @@ static PyObject *pyBwGetIntervals(pyBigWigFile_t *self, PyObject *args, PyObject
+ }
+ 
+ #if PY_MAJOR_VERSION >= 3
+-//Return 1 iff obj is a ready unicode type
+-int PyString_Check(PyObject *obj) {
+-    if(PyUnicode_Check(obj)) {
+-        return PyUnicode_READY(obj)+1;
+-    }
+-    return 0;
+-}
++#define PyString_Check PyUnicode_Check
+ 
+-//I don't know what happens if PyBytes_AsString(NULL) is used...
+-char *PyString_AsString(PyObject *obj) {
++static const char *PyString_AsString(PyObject *obj) {
+     return PyUnicode_AsUTF8(obj);
+ }
+ #endif
+ 
+ //Will return 1 for long or int types currently
+-int isNumeric(PyObject *obj) {
++static int isNumeric(PyObject *obj) {
+ #ifdef WITHNUMPY
+     if(PyArray_IsScalar(obj, Integer)) return 1;
+ #endif
+@@ -821,26 +689,28 @@ int isNumeric(PyObject *obj) {
+ }
+ 
+ //On error, throws a runtime error, so use PyErr_Occurred() after this
+-uint32_t Numeric2Uint(PyObject *obj) {
+-    long l;
+-#if PY_MAJOR_VERSION < 3
+-    if(PyInt_Check(obj)) {
+-        return (uint32_t) PyInt_AsLong(obj);
+-    }
+-#endif
+-    l = PyLong_AsLong(obj);
+-    //Check bounds
+-    if(l > 0xFFFFFFFF) {
+-        PyErr_SetString(PyExc_RuntimeError, "Length out of bounds for a bigWig file!");
+-        return (uint32_t) -1;
++static uint32_t Numeric2Uint(PyObject *obj) {
++    PyObject *index = NULL;
++    unsigned long value;
++
++    if(!PyLong_Check(obj)) {
++        index = PyNumber_Index(obj);
++        if(!index) return 0;
++        obj = index;
++    }
++    value = PyLong_AsUnsignedLong(obj);
++    Py_XDECREF(index);
++    if(PyErr_Occurred() || value > UINT32_MAX) {
++        PyErr_SetString(PyExc_RuntimeError, "Coordinate out of range for a 32-bit unsigned integer!");
++        return 0;
+     }
+-    return (uint32_t) l;
++    return (uint32_t) value;
+ }
+ 
+ //This runs bwCreateHdr, bwCreateChromList, and bwWriteHdr
+ PyObject *pyBwAddHeader(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     bigWigFile_t *bw = self->bw;
+-    char **chroms = NULL;
++    const char **chroms = NULL;
+     int64_t n;
+     uint32_t *lengths = NULL, len;
+     int32_t maxZooms = 10;
+@@ -915,10 +785,6 @@ PyObject *pyBwAddHeader(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+         }
+         len = Numeric2Uint(tmpObject2);
+         if(PyErr_Occurred()) goto error;
+-        if(zoomTmp > 0xFFFFFFFF) {
+-            PyErr_SetString(PyExc_RuntimeError, "A requested length is longer than what can be stored in a bigWig file!");
+-            goto error;
+-        }
+         lengths[i] = len;
+     }
+ 
+@@ -929,7 +795,7 @@ PyObject *pyBwAddHeader(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     }
+ 
+     //Create the chromosome list
+-    bw->cl = bwCreateChromList((const char* const*) chroms, lengths, n);
++    bw->cl = bwCreateChromList(chroms, lengths, n);
+     if(!bw->cl) {
+         PyErr_SetString(PyExc_RuntimeError, "Received an error in bwCreateChromList");
+         goto error;
+@@ -953,6 +819,81 @@ error:
+     return NULL;
+ }
+ 
++static Py_ssize_t entryCount(PyObject *obj) {
++#ifdef WITHNUMPY
++    if(PyArray_Check(obj)) return PyArray_DIM((PyArrayObject*) obj, 0);
++#endif
++    return PyList_Size(obj);
++}
++
++static uint32_t entryCoordinateAt(PyObject *obj, Py_ssize_t i) {
++#ifdef WITHNUMPY
++    if(PyArray_Check(obj)) return getNumpyU32((PyArrayObject*) obj, i);
++#endif
++    return Numeric2Uint(PyList_GET_ITEM(obj, i));
++}
++
++static int copyEntryCoordinates(PyObject *obj, uint32_t *destination, uint32_t n) {
++#ifdef WITHNUMPY
++    if(PyArray_Check(obj)) {
++        PyArrayObject *array = (PyArrayObject*) obj;
++        if(PyArray_TYPE(array) == NPY_UINT32 && PyArray_ISCARRAY_RO(array)) {
++            memcpy(destination, PyArray_DATA(array), (size_t) n * sizeof(*destination));
++            return 1;
++        }
++    }
++#endif
++    for(uint32_t i = 0; i < n; i++) {
++        destination[i] = entryCoordinateAt(obj, i);
++        if(PyErr_Occurred()) return 0;
++    }
++    return 1;
++}
++
++static int copyEntryValues(PyObject *obj, float *destination, uint32_t n) {
++#ifdef WITHNUMPY
++    if(PyArray_Check(obj)) {
++        PyArrayObject *array = (PyArrayObject*) obj;
++        if(PyArray_TYPE(array) == NPY_FLOAT32 && PyArray_ISCARRAY_RO(array)) {
++            memcpy(destination, PyArray_DATA(array), (size_t) n * sizeof(*destination));
++            return 1;
++        }
++        for(uint32_t i = 0; i < n; i++) {
++            destination[i] = getNumpyF(array, i);
++            if(PyErr_Occurred()) return 0;
++        }
++        return 1;
++    }
++#endif
++    for(uint32_t i = 0; i < n; i++) {
++        double value = PyFloat_AsDouble(PyList_GET_ITEM(obj, i));
++        if(PyErr_Occurred()) return 0;
++        if(isfinite(value) && (value > FLT_MAX || value < -FLT_MAX)) {
++            PyErr_SetString(PyExc_RuntimeError, "Received a floating point value out of range for a 32-bit float!");
++            return 0;
++        }
++        destination[i] = (float) value;
++    }
++    return 1;
++}
++
++static uint32_t entryChromosomeTid(bigWigFile_t *bw, PyObject *chroms, Py_ssize_t i, uint32_t previous) {
++#ifdef WITHNUMPY
++    if(PyArray_Check(chroms)) {
++        char *name = getNumpyStr(chroms, i);
++        if(!name) return UINT32_MAX;
++        uint32_t tid = bwGetTid(bw, name);
++        free(name);
++        return tid;
++    }
++#endif
++    // Categorical columns commonly share one string object for a whole run.
++    PyObject *label = PyList_GET_ITEM(chroms, i);
++    if(i && label == PyList_GET_ITEM(chroms, i - 1)) return previous;
++    const char *name = PyString_AsString(label);
++    return name ? bwGetTid(bw, name) : UINT32_MAX;
++}
++
+ //1 on true, 0 on false
+ int isType0(PyObject *chroms, PyObject *starts, PyObject *ends, PyObject *values) {
+     int rv = 0;
+@@ -1014,7 +955,7 @@ int isType0(PyObject *chroms, PyObject *starts, PyObject *ends, PyObject *values
+         }
+ #ifdef WITHNUMPY
+     } else {
+-        if(!PyArray_ISSTRING( (PyArrayObject*) chroms)) return rv;
++        if(!isNumpyChromosomeArray((PyArrayObject*) chroms)) return rv;
+ #endif
+     }
+     if(PyList_Check(starts)) {
+@@ -1044,7 +985,7 @@ int isType0(PyObject *chroms, PyObject *starts, PyObject *ends, PyObject *values
+         }
+ #ifdef WITHNUMPY
+     } else {
+-        if(!PyArray_ISFLOAT((PyArrayObject*) values)) return rv;
++        if(!isNumpyValueArray((PyArrayObject*) values)) return rv;
+ #endif
+     }
+     return 1;
+@@ -1096,7 +1037,7 @@ int isType1(PyObject *chroms, PyObject *starts, PyObject *values, PyObject *span
+         }
+ #ifdef WITHNUMPY
+     } else {
+-        if(!PyArray_ISFLOAT( (PyArrayObject*) values)) return rv;
++        if(!isNumpyValueArray((PyArrayObject*) values)) return rv;
+ #endif
+     }
+     return 1;
+@@ -1120,9 +1061,11 @@ int isType2(PyObject *chroms, PyObject *starts, PyObject *values, PyObject *span
+             if(!PyFloat_Check(tmp)) return rv;
+         }
+ #ifdef WITHNUMPY
+-    } else {
+-        if(!PyArray_ISFLOAT( (PyArrayObject*) values)) return rv;
++    } else if(PyArray_Check(values)) {
++        if(!isNumpyValueArray((PyArrayObject*) values)) return rv;
+ #endif
++    } else {
++        return rv;
+     }
+     rv = 1;
+     return rv;
+@@ -1143,10 +1086,6 @@ int canAppend(pyBigWigFile_t *self, int desiredType, PyObject *chroms, PyObject
+     bigWigFile_t *bw = self->bw;
+     Py_ssize_t i, sz = 0;
+     uint32_t tid, uspan, ustep, ustart;
+-    PyObject *tmp;
+-#ifdef WITHNUMPY
+-    char *chrom;
+-#endif
+ 
+     if(self->lastType == -1) return 0;
+     if(self->lastTid == -1) return 0;
+@@ -1155,36 +1094,12 @@ int canAppend(pyBigWigFile_t *self, int desiredType, PyObject *chroms, PyObject
+     //We can only append if (A) we have the same type or (B) the same chromosome (and compatible span/step/starts
+     if(desiredType == 0) {
+         //We need (A) chrom == lastTid and (B) all chroms to be the same
+-        if(PyList_Check(chroms)) sz = PyList_Size(chroms);
+-#ifdef WITHNUMPY
+-        if(PyArray_Check(chroms)) sz = PyArray_Size(chroms);
+-#endif
+-
++        sz = entryCount(chroms);
+         for(i=0; i<sz; i++) {
+-#ifdef WITHNUMPY
+-            if(PyArray_Check(chroms)) {
+-                chrom = getNumpyStr((PyArrayObject*)chroms, i);
+-                tid = bwGetTid(bw, chrom);
+-                free(chrom);
+-            } else {
+-#endif
+-                tmp = PyList_GetItem(chroms, i);
+-                tid = bwGetTid(bw, PyString_AsString(tmp));
+-#ifdef WITHNUMPY
+-            }
+-#endif
++            tid = entryChromosomeTid(bw, chroms, i, self->lastTid);
+             if(tid != (uint32_t) self->lastTid) return 0;
+         }
+-
+-#ifdef WITHNUMPY
+-        if(PyArray_Check(starts)) {
+-            ustart = getNumpyU32((PyArrayObject*)starts, 0);
+-        } else {
+-#endif
+-            ustart = Numeric2Uint(PyList_GetItem(starts, 0));
+-#ifdef WITHNUMPY
+-        }
+-#endif
++        ustart = entryCoordinateAt(starts, 0);
+         if(PyErr_Occurred()) return 0;
+         if(ustart < self->lastStart) return 0;
+         return 1;
+@@ -1197,12 +1112,7 @@ int canAppend(pyBigWigFile_t *self, int desiredType, PyObject *chroms, PyObject
+         tid = bwGetTid(bw, PyString_AsString(chroms));
+         if(tid != (uint32_t) self->lastTid) return 0;
+ 
+-#ifdef WITHNUMPY
+-        if(PyList_Check(starts)) ustart = Numeric2Uint(PyList_GetItem(starts, 0));
+-        else ustart = getNumpyU32((PyArrayObject*) starts, 0);
+-#else
+-        ustart = Numeric2Uint(PyList_GetItem(starts, 0));
+-#endif
++        ustart = entryCoordinateAt(starts, 0);
+         if(PyErr_Occurred()) return 0;
+         if(ustart < self->lastStart) return 0;
+         return 1;
+@@ -1227,490 +1137,240 @@ int canAppend(pyBigWigFile_t *self, int desiredType, PyObject *chroms, PyObject
+     return 0;
+ }
+ 
+-//Returns 0 on success, 1 on error. Sets self->lastTid && self->lastStart (unless there was an error)
++// Each writer converts its full input before passing it to libBigWig.
+ int PyAddIntervals(pyBigWigFile_t *self, PyObject *chroms, PyObject *starts, PyObject *ends, PyObject *values) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    char **cchroms = NULL;
+-    uint32_t n, *ustarts = NULL, *uends = NULL;
+-    float *fvalues = NULL;
+-    int rv;
++    uint32_t n = (uint32_t) entryCount(starts);
++    const char **names = calloc(n, sizeof(*names));
++    uint32_t *ustarts = calloc(n, sizeof(*ustarts));
++    uint32_t *uends = calloc(n, sizeof(*uends));
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    int rv = 1;
+ 
+-    if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-    if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    cchroms = calloc(n, sizeof(char*));
+-    ustarts = calloc(n, sizeof(uint32_t));
+-    uends = calloc(n, sizeof(uint32_t));
+-    fvalues = calloc(n, sizeof(float));
+-    if(!cchroms || !ustarts || !uends || !fvalues) goto error;
+-
+-    for(i=0; i<sz; i++) {
+-        if(PyList_Check(chroms)) {
+-            cchroms[i] = PyString_AsString(PyList_GetItem(chroms, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            cchroms[i] = getNumpyStr((PyArrayObject*)chroms, i);
+-#endif
+-        }
+-        if(PyList_Check(starts)) {
+-            ustarts[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(starts, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            ustarts[i] = getNumpyU32((PyArrayObject*)starts, i);
+-#endif
+-        }
+-        if(PyErr_Occurred()) goto error;
+-        if(PyList_Check(ends)) {
+-            uends[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(ends, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            uends[i] = getNumpyU32((PyArrayObject*)ends, i);
+-#endif
+-        }
+-        if(PyErr_Occurred()) goto error;
+-        if(PyList_Check(values)) {
+-            fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
++    if(!names || !ustarts || !uends || !fvalues) {
++        PyErr_NoMemory();
++        goto cleanup;
++    }
++    if(!copyEntryCoordinates(starts, ustarts, n) ||
++       !copyEntryCoordinates(ends, uends, n) ||
++       !copyEntryValues(values, fvalues, n)) goto cleanup;
++
++    for(uint32_t i = 0; i < n; i++) {
+ #ifdef WITHNUMPY
+-        } else {
+-            fvalues[i] = getNumpyF((PyArrayObject*)values, i);
++        if(PyArray_Check(chroms)) names[i] = getNumpyStr(chroms, i);
++        else
+ #endif
+-        }
+-        if(PyErr_Occurred()) goto error;
++        names[i] = PyString_AsString(PyList_GET_ITEM(chroms, i));
++        if(!names[i]) goto cleanup;
+     }
+ 
+-    rv = bwAddIntervals(bw, (const char * const*) cchroms, ustarts, uends, fvalues, n);
++    rv = bwAddIntervals(self->bw, names, ustarts, uends, fvalues, n);
+     if(!rv) {
+-        self->lastTid = bwGetTid(bw, cchroms[n-1]);
++        self->lastTid = bwGetTid(self->bw, names[n-1]);
+         self->lastStart = uends[n-1];
+     }
+-    if(!PyList_Check(chroms)) {
+-        for(i=0; i<n; i++) free(cchroms[i]);
++
++cleanup:
++#ifdef WITHNUMPY
++    if(names && PyArray_Check(chroms)) {
++        for(uint32_t i = 0; i < n; i++) free((void*) names[i]);
+     }
+-    free(cchroms);
++#endif
++    free(names);
+     free(ustarts);
+     free(uends);
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(cchroms) free(cchroms);
+-    if(ustarts) free(ustarts);
+-    if(uends) free(uends);
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Returns 0 on success, 1 on error. Update self->lastStart
+ int PyAppendIntervals(pyBigWigFile_t *self, PyObject *starts, PyObject *ends, PyObject *values) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    uint32_t n, *ustarts = NULL, *uends = NULL;
+-    float *fvalues = NULL;
+-    int rv;
+-
+-    if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-    if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    ustarts = calloc(n, sizeof(uint32_t));
+-    uends = calloc(n, sizeof(uint32_t));
+-    fvalues = calloc(n, sizeof(float));
+-    if(!ustarts || !uends || !fvalues) goto error;
+-
+-    for(i=0; i<sz; i++) {
+-        if(PyList_Check(starts)) {
+-            ustarts[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(starts, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            ustarts[i] = getNumpyU32((PyArrayObject*) starts, i);
+-#endif
+-        }
+-        if(PyErr_Occurred()) goto error;
+-        if(PyList_Check(ends)) {
+-            uends[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(ends, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            uends[i] = getNumpyU32((PyArrayObject*) ends, i);
+-#endif
+-        }
+-        if(PyErr_Occurred()) goto error;
+-        if(PyList_Check(values)) {
+-            fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
+-#ifdef WITHNUMPY
+-        } else {
+-            fvalues[i] = getNumpyF((PyArrayObject*) values, i);
+-#endif
+-        }
+-        if(PyErr_Occurred()) goto error;
+-    }
+-    rv = bwAppendIntervals(bw, ustarts, uends, fvalues, n);
+-    if(rv) self->lastStart = uends[n-1];
++    uint32_t n = (uint32_t) entryCount(starts);
++    uint32_t *ustarts = calloc(n, sizeof(*ustarts));
++    uint32_t *uends = calloc(n, sizeof(*uends));
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    int rv = 1;
++
++    if(!ustarts || !uends || !fvalues) {
++        PyErr_NoMemory();
++        goto cleanup;
++    }
++    if(!copyEntryCoordinates(starts, ustarts, n) ||
++       !copyEntryCoordinates(ends, uends, n) ||
++       !copyEntryValues(values, fvalues, n)) goto cleanup;
++    rv = bwAppendIntervals(self->bw, ustarts, uends, fvalues, n);
++    if(!rv) self->lastStart = uends[n-1];
++
++cleanup:
+     free(ustarts);
+     free(uends);
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(ustarts) free(ustarts);
+-    if(uends) free(uends);
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Returns 0 on success, 1 on error. Sets self->lastTid/lastStart/lastSpan (unless there was an error)
+ int PyAddIntervalSpans(pyBigWigFile_t *self, PyObject *chroms, PyObject *starts, PyObject *values, PyObject *span) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    char *cchroms = NULL;
+-    uint32_t n, *ustarts = NULL, uspan;
+-    float *fvalues = NULL;
+-    int rv;
+-
+-    if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-    else if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    ustarts = calloc(n, sizeof(uint32_t));
+-    fvalues = calloc(n, sizeof(float));
+-    if(!ustarts || !fvalues) goto error;
+-    uspan = (uint32_t) PyLong_AsLong(span);
+-    cchroms = PyString_AsString(chroms);
+-
+-    if(PyList_Check(starts)) {
+-        for(i=0; i<sz; i++) {
+-            ustarts[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(starts, i));
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            ustarts[i] = getNumpyU32((PyArrayObject*) starts, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
+-    }
+-    if(PyList_Check(values)) {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = getNumpyF((PyArrayObject*) values, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
+-    }
+-
+-    rv = bwAddIntervalSpans(bw, cchroms, ustarts, uspan, fvalues, n);
++    uint32_t n = (uint32_t) entryCount(starts);
++    uint32_t *ustarts = calloc(n, sizeof(*ustarts));
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    uint32_t uspan;
++    const char *name;
++    int rv = 1;
++
++    if(!ustarts || !fvalues) {
++        PyErr_NoMemory();
++        goto cleanup;
++    }
++    uspan = Numeric2Uint(span);
++    if(PyErr_Occurred()) goto cleanup;
++    name = PyString_AsString(chroms);
++    if(!name) goto cleanup;
++    if(!copyEntryCoordinates(starts, ustarts, n) ||
++       !copyEntryValues(values, fvalues, n)) goto cleanup;
++
++    rv = bwAddIntervalSpans(self->bw, name, ustarts, uspan, fvalues, n);
+     if(!rv) {
+-        self->lastTid = bwGetTid(bw, cchroms);
++        self->lastTid = bwGetTid(self->bw, name);
+         self->lastSpan = uspan;
+-        self->lastStart = ustarts[n-1]+uspan;
++        self->lastStart = ustarts[n-1] + uspan;
+     }
++
++cleanup:
+     free(ustarts);
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(ustarts) free(ustarts);
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Returns 0 on success, 1 on error. Updates self->lastStart
+ int PyAppendIntervalSpans(pyBigWigFile_t *self, PyObject *starts, PyObject *values) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    uint32_t n, *ustarts = NULL;
+-    float *fvalues = NULL;
+-    int rv;
+-
+-    if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-    else if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    ustarts = calloc(n, sizeof(uint32_t));
+-    fvalues = calloc(n, sizeof(float));
+-    if(!ustarts || !fvalues) goto error;
++    uint32_t n = (uint32_t) entryCount(starts);
++    uint32_t *ustarts = calloc(n, sizeof(*ustarts));
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    int rv = 1;
+ 
+-    if(PyList_Check(starts)) {
+-        for(i=0; i<sz; i++) {
+-            ustarts[i] = (uint32_t) PyLong_AsLong(PyList_GetItem(starts, i));
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            ustarts[i] = getNumpyU32((PyArrayObject*) starts, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
+-    }
+-    if(PyList_Check(values)) {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = getNumpyF((PyArrayObject*) values, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
++    if(!ustarts || !fvalues) {
++        PyErr_NoMemory();
++        goto cleanup;
+     }
++    if(!copyEntryCoordinates(starts, ustarts, n) ||
++       !copyEntryValues(values, fvalues, n)) goto cleanup;
+ 
+-    rv = bwAppendIntervalSpans(bw, ustarts, fvalues, n);
+-    if(rv) self->lastStart = ustarts[n-1] + self->lastSpan;
++    rv = bwAppendIntervalSpans(self->bw, ustarts, fvalues, n);
++    if(!rv) self->lastStart = ustarts[n-1] + self->lastSpan;
++
++cleanup:
+     free(ustarts);
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(ustarts) free(ustarts);
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Returns 0 on success, 1 on error. Sets self->lastTid/self->lastSpan/lastStep/lastStart (unless there was an error)
+ int PyAddIntervalSpanSteps(pyBigWigFile_t *self, PyObject *chroms, PyObject *starts, PyObject *values, PyObject *span, PyObject *step) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    char *cchrom = NULL;
+-    uint32_t n, ustarts, uspan, ustep;
+-    float *fvalues = NULL;
+-    int rv;
+-
+-    if(PyList_Check(values)) sz = PyList_Size(values);
+-#ifdef WITHNUMPY
+-    else if(PyArray_Check(values)) sz += PyArray_Size(values);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    fvalues = calloc(n, sizeof(float));
+-    if(!fvalues) goto error;
+-    uspan = (uint32_t) PyLong_AsLong(span);
+-    ustep = (uint32_t) PyLong_AsLong(step);
+-    ustarts = (uint32_t) PyLong_AsLong(starts);
+-    cchrom = PyString_AsString(chroms);
+-
+-    if(PyList_Check(values)) {
+-        for(i=0; i<sz; i++) fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = getNumpyF((PyArrayObject*) values, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
+-    }
+-
+-    rv = bwAddIntervalSpanSteps(bw, cchrom, ustarts, uspan, ustep, fvalues, n);
++    uint32_t n = (uint32_t) entryCount(values);
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    uint32_t ustart, uspan, ustep;
++    const char *name;
++    int rv = 1;
++
++    if(!fvalues) {
++        PyErr_NoMemory();
++        goto cleanup;
++    }
++    ustart = Numeric2Uint(starts);
++    if(PyErr_Occurred()) goto cleanup;
++    uspan = Numeric2Uint(span);
++    if(PyErr_Occurred()) goto cleanup;
++    ustep = Numeric2Uint(step);
++    if(PyErr_Occurred()) goto cleanup;
++    name = PyString_AsString(chroms);
++    if(!name || !copyEntryValues(values, fvalues, n)) goto cleanup;
++
++    rv = bwAddIntervalSpanSteps(self->bw, name, ustart, uspan, ustep, fvalues, n);
+     if(!rv) {
+-        self->lastTid = bwGetTid(bw, cchrom);
++        self->lastTid = bwGetTid(self->bw, name);
+         self->lastSpan = uspan;
+         self->lastStep = ustep;
+-        self->lastStart = ustarts + ustep*n;
++        self->lastStart = ustart + ustep * n;
+     }
++
++cleanup:
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Returns 0 on success, 1 on error. Sets self->lastStart
+ int PyAppendIntervalSpanSteps(pyBigWigFile_t *self, PyObject *values) {
+-    bigWigFile_t *bw = self->bw;
+-    Py_ssize_t i, sz = 0;
+-    uint32_t n;
+-    float *fvalues = NULL;
+-    int rv;
++    uint32_t n = (uint32_t) entryCount(values);
++    float *fvalues = calloc(n, sizeof(*fvalues));
++    int rv = 1;
+ 
+-    if(PyList_Check(values)) sz = PyList_Size(values);
+-#ifdef WITHNUMPY
+-    else if(PyArray_Check(values)) sz += PyArray_Size(values);
+-#endif
+-    n = (uint32_t) sz;
+-
+-    //Allocate space
+-    fvalues = calloc(n, sizeof(float));
+-    if(!fvalues) goto error;
+-
+-    if(PyList_Check(values)) {
+-        for(i=0; i<sz; i++) fvalues[i] = (float) PyFloat_AsDouble(PyList_GetItem(values, i));
+-#ifdef WITHNUMPY
+-    } else {
+-        for(i=0; i<sz; i++) {
+-            fvalues[i] = getNumpyF((PyArrayObject*) values, i);
+-            if(PyErr_Occurred()) goto error;
+-        }
+-#endif
++    if(!fvalues) {
++        PyErr_NoMemory();
++    } else if(copyEntryValues(values, fvalues, n)) {
++        rv = bwAppendIntervalSpanSteps(self->bw, fvalues, n);
++        if(!rv) self->lastStart += self->lastStep * n;
+     }
+ 
+-    rv = bwAppendIntervalSpanSteps(bw, fvalues, n);
+-    if(!rv) self->lastStart += self->lastStep * n;
+     free(fvalues);
+     return rv;
+-
+-error:
+-    if(fvalues) free(fvalues);
+-    return 1;
+ }
+ 
+-//Checks and ensures that (A) the entries are sorted correctly and don't overlap and (B) that the come after things that have already been added.
+-//Returns 1 on correct input, 0 on incorrect input
+-int addEntriesInputOK(pyBigWigFile_t *self, PyObject *chroms, PyObject *starts, PyObject *ends, PyObject *span, PyObject *step, int type) {
++// Check chromosome bounds and ordering before writing a batch.
++static int addEntriesInputOK(pyBigWigFile_t *self, PyObject *chroms, PyObject *starts, PyObject *ends,
++                            PyObject *span, PyObject *step, int type, uint32_t n) {
++    bigWigFile_t *bw = self->bw;
+     uint32_t lastTid = self->lastTid;
+     uint32_t lastEnd = self->lastStart;
+-    uint32_t cTid, ustart, uend, uspan, ustep;
+-    Py_ssize_t i, sz = 0;
+-    PyObject *tmp;
+-#ifdef WITHNUMPY
+-    char *tmpStr;
+-#endif
++    uint32_t tid, start, end, width, distance;
+ 
+     if(type == 0) {
+-        //Each chrom:start-end needs to be properly formed and come after prior entries
+-        if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-        if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-        if(sz == 0) return 0;
+-        for(i=0; i<sz; i++) {
+-#ifdef WITHNUMPY
+-            if(PyArray_Check(chroms)) {
+-                tmpStr = getNumpyStr((PyArrayObject*)chroms, i);
+-                cTid = bwGetTid(self->bw, tmpStr);
+-                free(tmpStr);
+-            } else {
+-#endif
+-                tmp = PyList_GetItem(chroms, i);
+-                cTid = bwGetTid(self->bw, PyString_AsString(tmp));
+-#ifdef WITHNUMPY
+-            }
+-#endif
++        for(uint32_t i = 0; i < n; i++) {
++            tid = entryChromosomeTid(bw, chroms, i, lastTid);
++            if(tid == UINT32_MAX) return 0;
++            start = entryCoordinateAt(starts, i);
+             if(PyErr_Occurred()) return 0;
+-            if(cTid == (uint32_t) -1) return 0;
+-
+-#ifdef WITHNUMPY
+-            if(PyArray_Check(starts)) {
+-                ustart = getNumpyU32((PyArrayObject*)starts, i);
+-            } else {
+-#endif
+-                ustart = Numeric2Uint(PyList_GetItem(starts, i));
+-#ifdef WITHNUMPY
+-            }
+-#endif
++            end = entryCoordinateAt(ends, i);
+             if(PyErr_Occurred()) return 0;
+-#ifdef WITHNUMPY
+-            if(PyArray_Check(ends)) {
+-                uend = getNumpyU32((PyArrayObject*) ends, i);
+-            } else {
+-#endif
+-                uend = Numeric2Uint(PyList_GetItem(ends, i));
+-#ifdef WITHNUMPY
+-            }
+-#endif
+-            if(PyErr_Occurred()) return 0;
+-
+-            if(ustart >= uend) return 0;
+-            if(lastTid != (uint32_t) -1) {
+-                if(lastTid > cTid) return 0;
+-                if(lastTid == cTid) {
+-                    if(ustart < lastEnd) return 0;
+-                }
+-            }
+-            lastTid = cTid;
+-            lastEnd = uend;
++            if(start >= end || end > bw->cl->len[tid]) return 0;
++            if(lastTid != UINT32_MAX && (lastTid > tid || (lastTid == tid && start < lastEnd))) return 0;
++            lastTid = tid;
++            lastEnd = end;
+         }
+         return 1;
+-    } else if(type == 1) {
+-        //each chrom:start-(start+span) needs to be properly formed and come after prior entries
+-        if(!PyList_Check(starts)
+-#ifdef WITHNUMPY
+-            && !PyArray_Check(starts)
+-#endif
+-        ) return 0;
+-        if(PyList_Check(starts)) sz = PyList_Size(starts);
+-#ifdef WITHNUMPY
+-        else if(PyArray_Check(starts)) sz += PyArray_Size(starts);
+-#endif
+-        uspan = Numeric2Uint(span);
+-        if(PyErr_Occurred()) return 0;
+-        if(uspan < 1) return 0;
+-        if(sz == 0) return 0;
+-        cTid = bwGetTid(self->bw, PyString_AsString(chroms));
+-        if(cTid == (uint32_t) -1) return 0;
+-        if(lastTid != (uint32_t) -1) {
+-            if(lastTid > cTid) return 0;
+-        }
+-        for(i=0; i<sz; i++) {
+-#ifdef WITHNUMPY
+-            if(PyArray_Check(starts)) {
+-                ustart = getNumpyU32((PyArrayObject*)starts, i);
+-            } else {
+-#endif
+-                ustart = Numeric2Uint(PyList_GetItem(starts, i));
+-#ifdef WITHNUMPY
+-            }
+-#endif
+-            if(PyErr_Occurred()) return 0;
+-            uend = ustart + uspan;
++    }
+ 
+-            if(lastTid == cTid) {
+-                if(ustart < lastEnd) return 0;
+-            }
+-            lastTid = cTid;
+-            lastEnd = uend;
+-        }
+-        return 1;
+-    } else if(type == 2) {
+-        //The chrom and start need to be appropriate
+-        cTid = bwGetTid(self->bw, PyString_AsString(chroms));
+-        if(cTid == (uint32_t) -1) return 0;
+-        ustart = Numeric2Uint(starts);
+-        if(PyErr_Occurred()) return 0;
+-        uspan = Numeric2Uint(span);
+-        if(PyErr_Occurred()) return 0;
+-        if(uspan < 1) return 0;
+-        ustep = Numeric2Uint(step);
+-        if(PyErr_Occurred()) return 0;
+-        if(ustep < 1) return 0;
+-        if(lastTid != (uint32_t) -1) {
+-            if(lastTid > cTid) return 0;
+-            if(lastTid == cTid) {
+-                if(ustart < lastEnd) return 0;
+-            }
++    tid = bwGetTid(bw, PyString_AsString(chroms));
++    if(tid == UINT32_MAX || (lastTid != UINT32_MAX && lastTid > tid)) return 0;
++    width = Numeric2Uint(span);
++    if(PyErr_Occurred() || width == 0) return 0;
++    if(type == 1) {
++        for(uint32_t i = 0; i < n; i++) {
++            start = entryCoordinateAt(starts, i);
++            if(PyErr_Occurred()) return 0;
++            if((uint64_t) start + width > bw->cl->len[tid]) return 0;
++            if(lastTid == tid && start < lastEnd) return 0;
++            lastTid = tid;
++            lastEnd = start + width;
+         }
+         return 1;
+     }
+-    return 0;
++
++    start = Numeric2Uint(starts);
++    if(PyErr_Occurred()) return 0;
++    distance = Numeric2Uint(step);
++    if(PyErr_Occurred() || distance == 0) return 0;
++    if(lastTid == tid && start < lastEnd) return 0;
++    uint64_t lastStart = start + (uint64_t) (n - 1) * distance;
++    // libBigWig uses the next start to delimit fixed-step blocks.
++    return lastStart + width <= bw->cl->len[tid] && lastStart + distance <= UINT32_MAX;
++}
++
++#ifdef WITHNUMPY
++static int invalidArrayShape(PyObject *obj) {
++    return obj && PyArray_Check(obj) && PyArray_NDIM((PyArrayObject*) obj) != 1;
+ }
++#endif
+ 
+ PyObject *pyBwAddEntries(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     static char *kwd_list[] = {"chroms", "starts", "ends", "values", "span", "step", "validate", NULL};
+     PyObject *chroms = NULL, *starts = NULL, *ends = NULL, *values = NULL, *span = NULL, *step = NULL;
+     PyObject *validate = Py_True;
+-    int desiredType;
++    int desiredType, append;
++    Py_ssize_t n;
+ 
+     if(!self->bw) {
+         PyErr_SetString(PyExc_RuntimeError, "The bigWig file handle is not open!");
+@@ -1722,6 +1382,18 @@ PyObject *pyBwAddEntries(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+         return NULL;
+     }
+ 
++    if(!self->bw->isWrite || !self->bw->cl) {
++        PyErr_SetString(PyExc_RuntimeError, "addEntries requires a writable bigWig with a header!");
++        return NULL;
++    }
++#ifdef WITHNUMPY
++    if(invalidArrayShape(chroms) || invalidArrayShape(starts) ||
++       invalidArrayShape(ends) || invalidArrayShape(values)) {
++        PyErr_SetString(PyExc_RuntimeError, "addEntries requires one-dimensional NumPy arrays!");
++        return NULL;
++    }
++#endif
++
+     desiredType = getType(chroms, starts, ends, values, span, step);
+     if(desiredType == -1) {
+         PyErr_SetString(PyExc_RuntimeError, "You must provide a valid set of entries. These can be comprised of any of the following: \n"
+@@ -1731,13 +1403,24 @@ PyObject *pyBwAddEntries(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+         return NULL;
+     }
+ 
+-    if(validate == Py_True  && !addEntriesInputOK(self, chroms, starts, ends, span, step, desiredType)) {
+-        PyErr_SetString(PyExc_RuntimeError, "The entries you tried to add are out of order, precede already added entries, or otherwise use illegal values.\n"
+-" Please correct this and try again.\n");
++    n = entryCount(values);
++    if(n == 0 && (desiredType == 2 || validate != Py_True)) Py_RETURN_NONE;
++    if(n <= 0 || (uint64_t) n > UINT32_MAX) {
++        PyErr_SetString(PyExc_RuntimeError, "Invalid number of bigWig entries!");
++        return NULL;
++    }
++
++    if(validate == Py_True && !addEntriesInputOK(self, chroms, starts, ends, span, step, desiredType, (uint32_t) n)) {
++        if(!PyErr_Occurred()) {
++            PyErr_SetString(PyExc_RuntimeError, "The entries you tried to add are out of order, precede already added entries, or otherwise use illegal values.\n"
++                           " Please correct this and try again.\n");
++        }
+         return NULL;
+     }
+ 
+-    if(canAppend(self, desiredType, chroms, starts, span, step)) {
++    append = canAppend(self, desiredType, chroms, starts, span, step);
++    if(PyErr_Occurred()) return NULL;
++    if(append) {
+         switch(desiredType) {
+             case 0:
+                 if(PyAppendIntervals(self, starts, ends, values)) goto error;
+@@ -1768,6 +1451,7 @@ PyObject *pyBwAddEntries(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     return Py_None;
+ 
+ error:
++    if(!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "Could not write bigWig entries!");
+     return NULL;
+ }
+ 
+@@ -1780,8 +1464,7 @@ error:
+ static PyObject *pyBBGetEntries(pyBigWigFile_t *self, PyObject *args, PyObject *kwds) {
+     bigWigFile_t *bw = self->bw;
+     uint32_t i;
+-    uint32_t start, end = -1, tid;
+-    unsigned long startl, endl;
++    uint32_t start, end;
+     char *chrom;
+     static char *kwd_list[] = {"chrom", "start", "end", "withString", NULL};
+     PyObject *ret, *t, *starto = NULL, *endo = NULL;
+@@ -1804,51 +1487,7 @@ static PyObject *pyBBGetEntries(pyBigWigFile_t *self, PyObject *args, PyObject *
+         return NULL;
+     }
+ 
+-    tid = bwGetTid(bw, chrom);
+-
+-#ifdef WITHNUMPY
+-    if(PyArray_IsScalar(starto, Integer)) {
+-        startl = (long) getNumpyL(starto);
+-    } else
+-#endif
+-    if(PyLong_Check(starto)) {
+-        startl = PyLong_AsLong(starto);
+-#if PY_MAJOR_VERSION < 3
+-    } else if(PyInt_Check(starto)) {
+-        startl = PyInt_AsLong(starto);
+-#endif
+-    } else {
+-        PyErr_SetString(PyExc_RuntimeError, "The start coordinate must be a number!");
+-        return NULL;
+-    }
+-
+-#ifdef WITHNUMPY
+-    if(PyArray_IsScalar(endo, Integer)) {
+-        endl = (long) getNumpyL(endo);
+-    } else
+-#endif
+-    if(PyLong_Check(endo)) {
+-        endl = PyLong_AsLong(endo);
+-#if PY_MAJOR_VERSION < 3
+-    } else if(PyInt_Check(endo)) {
+-        endl = PyInt_AsLong(endo);
+-#endif
+-    } else {
+-        PyErr_SetString(PyExc_RuntimeError, "The end coordinate must be a number!");
+-        return NULL;
+-    }
+-
+-    if(endl == (unsigned long) -1 && tid != (uint32_t) -1) endl = bw->cl->len[tid];
+-    if(tid == (uint32_t) -1 || startl > end || endl > end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
+-    start = (uint32_t) startl;
+-    end = (uint32_t) endl;
+-    if(end <= start || end > bw->cl->len[tid] || start >= end) {
+-        PyErr_SetString(PyExc_RuntimeError, "Invalid interval bounds!");
+-        return NULL;
+-    }
++    if(!queryBounds(bw, chrom, starto, endo, &start, &end)) return NULL;
+ 
+     if(withStringPy == Py_False) withString = 0;
+ 
+@@ -1867,9 +1506,9 @@ static PyObject *pyBBGetEntries(pyBigWigFile_t *self, PyObject *args, PyObject *
+ 
+     for(i=0; i<o->l; i++) {
+         if(withString) {
+-            t = Py_BuildValue("(iis)", o->start[i], o->end[i], o->str[i]);
++            t = Py_BuildValue("(IIs)", (unsigned int) o->start[i], (unsigned int) o->end[i], o->str[i]);
+         } else {
+-            t = Py_BuildValue("(ii)", o->start[i], o->end[i]);
++            t = Py_BuildValue("(II)", (unsigned int) o->start[i], (unsigned int) o->end[i]);
+         }
+         if(!t) goto error;
+         PyList_SetItem(ret, i, t);
+diff --git a/pyBigWig.h b/pyBigWig.h
+index a6c017f..9a7cf3d 100644
+--- a/pyBigWig.h
++++ b/pyBigWig.h
+@@ -2,7 +2,7 @@
+ #include <structmember.h>
+ #include "bigWig.h"
+ 
+-#define pyBigWigVersion "0.3.30"
++#define pyBigWigVersion "0.4.0"
+ 
+ typedef struct {
+     PyObject_HEAD
+diff --git b/pyBigWigTest/conftest.py b/pyBigWigTest/conftest.py
+new file mode 100644
+index 0000000..3a20d1d
+--- /dev/null
++++ b/pyBigWigTest/conftest.py
+@@ -0,0 +1,56 @@
++"""Serve the bundled track in a separate process while the extension holds the GIL."""
++from http.server import BaseHTTPRequestHandler, HTTPServer
++import multiprocessing as mp
++from pathlib import Path
++import re
++
++import pytest
++
++
++class TrackHandler(BaseHTTPRequestHandler):
++    track = Path(__file__).with_name("test.bw").read_bytes()
++
++    def do_GET(self):
++        if self.path != "/test.bw":
++            return self.send_error(404)
++        n = len(self.track)
++        requested = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
++        first, last = 0, n - 1
++        if requested:
++            first = int(requested[1])
++            last = min(last, int(requested[2] or last))
++            if first > last:
++                return self.send_error(416)
++            self.send_response(206)
++            self.send_header("Content-Range", f"bytes {first}-{last}/{n}")
++        else:
++            self.send_response(200)
++        self.send_header("Accept-Ranges", "bytes")
++        self.send_header("Content-Length", str(last - first + 1))
++        self.end_headers()
++        self.wfile.write(self.track[first:last + 1])
++
++
++def _serve(pipe):
++    with HTTPServer(("127.0.0.1", 0), TrackHandler) as server:
++        pipe.send(server.server_port)
++        pipe.close()
++        server.serve_forever()
++
++
++@pytest.fixture
++def bigwig_url(monkeypatch):
++    monkeypatch.setenv("no_proxy", "127.0.0.1")
++    context = mp.get_context("spawn")
++    reader, writer = context.Pipe(duplex=False)
++    server = context.Process(target=_serve, args=(writer,))
++    server.start()
++    writer.close()
++    try:
++        assert reader.poll(15), "Timed out starting the local BigWig server"
++        yield f"http://127.0.0.1:{reader.recv()}/test.bw"
++    finally:
++        reader.close()
++        server.terminate()
++        server.join()
++        server.close()
+diff --git a/pyBigWigTest/test.py b/pyBigWigTest/test.py
+index 0c4b2d2..8d89f74 100644
+--- a/pyBigWigTest/test.py
++++ b/pyBigWigTest/test.py
+@@ -1,12 +1,13 @@
+ import pyBigWig
+ import tempfile
+ import os
+-import sys
++from pathlib import Path
++import pytest
+ import hashlib
+ import numpy as np
+ 
+ class TestRemote():
+-    fname = "http://raw.githubusercontent.com/dpryan79/pyBigWig/master/pyBigWigTest/test.bw"
++    fname = None
+ 
+     def doOpen(self):
+         bw = pyBigWig.open(self.fname)
+@@ -136,7 +137,7 @@ class TestRemote():
+         bw.addEntries(["2"]*3, starts[0:3], ends=ends[0:3], values=values[0:3])
+         bw.close()
+         #check md5sum, this is the simplest method to check correctness
+-        h = hashlib.md5(open(oname, "rb").read()).hexdigest()
++        h = hashlib.md5(Path(oname).read_bytes()).hexdigest()
+         assert(h=="c07d7b09a0e370f3caca50258c5a6957")
+         #Clean up
+         os.remove(oname)
+@@ -150,7 +151,7 @@ class TestRemote():
+         bw.close()
+ 
+         #check md5sum
+-        h = hashlib.md5(open(oname, "rb").read()).hexdigest()
++        h = hashlib.md5(Path(oname).read_bytes()).hexdigest()
+         assert(h=="361c600e5badf0b45d819552a7822937")
+ 
+         #Ensure we can open and get reasonable results
+@@ -190,7 +191,12 @@ class TestRemote():
+         #Clean up
+         os.remove(oname)
+ 
+-    def testAll(self):
++    @pytest.mark.skipif(not pyBigWig.remote, reason="built without libcurl")
++    def testAll(self, bigwig_url):
++        self.fname = bigwig_url
++        self.check_file()
++
++    def check_file(self):
+         bw = self.doOpen()
+         self.doChroms(bw)
+         if not self.fname.startswith("http"):
+@@ -210,7 +216,7 @@ class TestLocal():
+     def testFoo(self):
+         blah = TestRemote()
+         blah.fname = os.path.dirname(pyBigWig.__file__) + "/pyBigWigTest/test.bw"
+-        blah.testAll()
++        blah.check_file()
+ 
+ class TestBigBed():
+     def testBigBed(self):
+@@ -248,13 +254,13 @@ class TestBigBed():
+         bb.close()
+ 
+ class TestNumpy():
+-    def testNumpy(self):
+-        import os
++    def testNumpy(self, tmp_path):
++        out = str(tmp_path / 'numpy.bw')
+         if pyBigWig.numpy == 0:
+             return 0
+         import numpy as np
+ 
+-        bw = pyBigWig.open("/tmp/delete.bw", "w")
++        bw = pyBigWig.open(out, "w")
+         bw.addHeader([("1", 1000)], maxZooms=0)
+         # Type 0
+         chroms = np.array(["1"] * 10)
+@@ -286,7 +292,7 @@ class TestNumpy():
+ 
+         bw.close()
+ 
+-        bw = pyBigWig.open("/tmp/delete.bw")
++        bw = pyBigWig.open(out)
+         assert(bw is not None)
+ 
+         def compy(start, v2):
+@@ -310,14 +316,14 @@ class TestNumpy():
+         assert(isinstance(foo, np.ndarray))
+ 
+         bw.close()
+-        os.remove("/tmp/delete.bw")
++        os.remove(out)
+ 
+     def testNumpyValues(self):
+         if pyBigWig.numpy == 0:
+             return 0
+         import numpy as np
+ 
+-        fname = "http://raw.githubusercontent.com/dpryan79/pyBigWig/master/pyBigWigTest/test.bw"
++        fname = str(Path(__file__).with_name("test.bw"))
+         bw = pyBigWig.open(fname, "r")
+ 
+         assert np.allclose(
+@@ -331,3 +337,4 @@ class TestNumpy():
+             np.array(bw.stats("1", 0, 20, "mean", 5), dtype=np.float64),
+             equal_nan=True
+         )
++        bw.close()
+diff --git b/pyBigWigTest/test_numpy_compat.py b/pyBigWigTest/test_numpy_compat.py
+new file mode 100644
+index 0000000..0884de1
+--- /dev/null
++++ b/pyBigWigTest/test_numpy_compat.py
+@@ -0,0 +1,225 @@
++import numpy as np
++import pyBigWig
++import pytest
++
++
++pytestmark = pytest.mark.skipif(not pyBigWig.numpy, reason="NumPy support is required")
++SWAPPED = ">" if np.little_endian else "<"
++
++
++@pytest.mark.parametrize("count", [3, 20000])
++def test_overlapping_fixed_step_tail(tmp_path, count):
++    path = str(tmp_path / "overlap.bw")
++    values = np.arange(count, dtype=np.float32)
++    last = count * 2
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", last + 8)], maxZooms=0)
++        track.addEntries("chr1", 2, span=8, step=2, values=values[:2])
++        track.addEntries("chr1", 6, span=8, step=2, values=values[2:])
++    with pyBigWig.open(path) as track:
++        starts = [row[0] for row in track.intervals("chr1")]
++        assert starts == list(range(2, last + 1, 2))
++        assert track.intervals("chr1", last + 7, last + 8) == ((last, last + 8, count - 1),)
++        assert track.values("chr1", last + 7, last + 8, numpy=True)[0] == count - 1
++
++
++@pytest.mark.parametrize("dtype", [f"{SWAPPED}U4", "S8", "object", "StringDType"])
++def test_noncontiguous_chromosome_names(tmp_path, dtype):
++    name = "chrα"
++    path = str(tmp_path / "chromosomes.bw")
++    if dtype == "StringDType":
++        if not hasattr(np.dtypes, "StringDType"):
++            pytest.skip("StringDType requires NumPy 2")
++        dtype = np.dtypes.StringDType()
++    elements = [name, "unused", name]
++    if dtype == "S8":
++        elements = [element.encode() for element in elements]
++    chroms = np.array(elements, dtype=dtype)[::2]
++
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([(name, 30)], maxZooms=0)
++        track.addEntries(chroms, [0, 5], ends=[3, 7], values=[1.0, 2.0])
++        repeated = np.broadcast_to(chroms[:1], (2,))
++        track.addEntries(repeated, [10, 15], ends=[13, 17], values=[3.0, 4.0])
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals(name) == ((0, 3, 1.0), (5, 7, 2.0), (10, 13, 3.0), (15, 17, 4.0))
++
++
++def test_swapped_and_unaligned_numeric_arrays(tmp_path):
++    path = str(tmp_path / "views.bw")
++    starts = np.array([1, 99, 4], dtype=f"{SWAPPED}u4")[::2]
++    ends = np.ndarray(2, dtype=np.uint32, buffer=bytearray(9), offset=1)
++    ends[:] = [3, 6]
++    values = np.array([3.5, -2.5], dtype=f"{SWAPPED}f4")[::-1]
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 40)], maxZooms=0)
++        track.addEntries(["chr1", "chr1"], starts, ends=ends, values=values)
++        track.addEntries(
++            "chr1",
++            np.array([16, 12], dtype=f"{SWAPPED}i8")[::-1],
++            values=np.array([5.25, 6.5], dtype=f"{SWAPPED}f2"),
++            span=np.int8(2),
++        )
++        track.addEntries(
++            "chr1", np.uint8(20), values=np.array([7.5, 8.25], dtype=f"{SWAPPED}f8"),
++            span=np.uint8(2), step=np.int8(3),
++        )
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == (
++            (1, 3, -2.5), (4, 6, 3.5), (12, 14, 5.25),
++            (16, 18, 6.5), (20, 22, 7.5), (23, 25, 8.25),
++        )
++
++
++def test_uint32_coordinates_round_trip(tmp_path):
++    end = 2**32 - 1
++    start = end - 2
++    path = tmp_path / "high.bw"
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", np.uint32(end))], maxZooms=0)
++        track.addEntries(
++            ["chr1"], np.array([start], dtype=np.uint32),
++            ends=np.array([end], dtype=np.uint32),
++            values=np.array([1.5], dtype=np.float32),
++        )
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1", np.uint64(start), np.uint64(end)) == ((start, end, 1.5),)
++        np.testing.assert_array_equal(
++            track.values("chr1", np.uint32(start), np.uint32(end), numpy=True), [1.5, 1.5],
++        )
++        assert track.stats("chr1", np.uint32(start), np.uint32(end), exact=True) == [1.5]
++        with pytest.raises(RuntimeError, match="Invalid interval bounds"):
++            track.intervals("chr1", np.uint64(2**32 + 1), np.uint64(2**32 + 2))
++
++
++def test_values_from_write_handle_and_stats_with_negative_bins(tmp_path):
++    path = tmp_path / "read-guards.bw"
++    empty_path = tmp_path / "empty.bw"
++    with pyBigWig.open(path, "w") as track:
++        with pytest.raises(RuntimeError, match="opened for writing"):
++            track.values("chr1", 0, 2, numpy=True)
++        track.addHeader([("chr1", 10)], maxZooms=0)
++        track.addEntries(["chr1"], [0], ends=[2], values=[3.0])
++        with pytest.raises(RuntimeError, match="opened for writing"):
++            track.values("chr1", 0, 2)
++    with pyBigWig.open(empty_path, "w") as track:
++        track.addHeader([("chr1", 10)], maxZooms=0)
++
++    for filename in (path, empty_path):
++        with pyBigWig.open(filename) as track:
++            with pytest.raises(RuntimeError, match="nBins must be positive"):
++                track.stats("chr1", 0, 2, nBins=-1, numpy=True)
++
++
++def test_numpy_results_outlive_file_and_array_views(tmp_path):
++    path = tmp_path / "output-buffers.bw"
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 10)], maxZooms=0)
++        track.addEntries(["chr1"], [0], ends=[2], values=[3.0])
++
++    with pyBigWig.open(path) as track:
++        values = track.values("chr1", 0, 4, numpy=True)[:2]
++        stats = track.stats("chr1", 0, 4, nBins=2, numpy=True, exact=True)[:1]
++
++    assert values.dtype == np.float32
++    assert stats.dtype == np.float64
++    np.testing.assert_array_equal(values, [3.0, 3.0])
++    np.testing.assert_array_equal(stats, [3.0])
++
++
++@pytest.mark.parametrize(
++    "starts",
++    [
++        np.array([2**32 + 1], dtype=np.int64),
++        np.array([2**32 + 1], dtype=np.uint64),
++        np.array([2**32 + 1], dtype=f"{SWAPPED}i8"),
++        np.array([-1], dtype=np.int64),
++        [np.int8(-1)],
++    ],
++)
++def test_coordinate_conversion_rejects_overflow_without_validation(tmp_path, starts):
++    path = str(tmp_path / "overflow.bw")
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 10)], maxZooms=0)
++        with pytest.raises(RuntimeError, match="Coordinate out of range"):
++            track.addEntries(["chr1"], starts, ends=[2], values=[1.0], validate=False)
++        track.addEntries(["chr1"], [1], ends=[2], values=[3.0])
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == ((1, 2, 3.0),)
++
++
++def test_invalid_shape_and_chromosome_objects(tmp_path):
++    path = str(tmp_path / "invalid-input.bw")
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 20)], maxZooms=0)
++        with pytest.raises(RuntimeError, match="one-dimensional"):
++            track.addEntries(["chr1", "chr1"], np.array([[1, 2]]), ends=[2, 3], values=[1.0, 2.0])
++        with pytest.raises(RuntimeError, match="one-dimensional"):
++            track.addEntries("chr1", 1, values=np.array(1.0), span=1, step=1)
++        with pytest.raises(RuntimeError, match="valid set of entries"):
++            track.addEntries("chr1", 1, values=(1.0,), span=1, step=1)
++        with pytest.raises(RuntimeError, match="string or bytes chromosome"):
++            track.addEntries(
++                np.array(["chr1", 2], dtype=object), [1, 3], ends=[2, 4], values=[1.0, 2.0],
++                validate=False,
++            )
++        track.addEntries(["chr1"], [1], ends=[2], values=[3.0])
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == ((1, 2, 3.0),)
++
++
++def test_rejects_span_end_past_coordinate_limit(tmp_path):
++    path = str(tmp_path / "span.bw")
++    end = 2**32 - 1
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", end)], maxZooms=0)
++        with pytest.raises(RuntimeError, match="illegal values"):
++            track.addEntries("chr1", np.array([end - 1], dtype=np.uint32), values=[1.0], span=3)
++        with pytest.raises(RuntimeError, match="illegal values"):
++            track.addEntries("chr1", np.uint32(end - 1), values=[1.0, 2.0], span=1, step=2)
++        track.addEntries("chr1", np.array([end - 1], dtype=np.uint32), values=[3.0], span=1)
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == ((end - 1, end, 3.0),)
++
++
++@pytest.mark.parametrize("values", [[1e40], np.array([1e40]), np.array([1e40], dtype=f"{SWAPPED}f8")])
++def test_rejects_float_overflow(tmp_path, values):
++    path = tmp_path / "float-overflow.bw"
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 10)], maxZooms=0)
++        with pytest.raises(RuntimeError, match="floating point value out of range"):
++            track.addEntries(["chr1"], [1], ends=[2], values=values)
++        track.addEntries(["chr1"], [1], ends=[2], values=[3.0])
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == ((1, 2, 3.0),)
++
++
++@pytest.mark.parametrize("variable_step", [False, True])
++def test_order_validation_after_append(tmp_path, variable_step):
++    path = str(tmp_path / "append.bw")
++    with pyBigWig.open(path, "w") as track:
++        track.addHeader([("chr1", 20)], maxZooms=0)
++
++        def write(start):
++            starts = np.array([start], dtype=np.uint32)
++            values = np.array([1.5], dtype=np.float32)
++            if variable_step:
++                track.addEntries("chr1", starts, span=3, values=values)
++            else:
++                track.addEntries(["chr1"], starts, ends=starts + 3, values=values)
++
++        write(0)
++        write(3)
++        with pytest.raises(RuntimeError, match="out of order"):
++            write(4)
++        write(6)
++
++    with pyBigWig.open(path) as track:
++        assert track.intervals("chr1") == ((0, 3, 1.5), (3, 6, 1.5), (6, 9, 1.5))
+diff --git a/pyproject.toml b/pyproject.toml
+index f6a3a89..b2b5291 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [build-system]
+ build-backend = "setuptools.build_meta"
+-requires = ["numpy >= 2.0.0", "setuptools", "setuptools-scm"]
++requires = ["numpy>=2,<3", "setuptools>=77.0.3"]
+ 
+ [project]
+ authors = [{name = "Devon P. Ryan", email = "dryan79@gmail.com"}]
+@@ -16,32 +16,23 @@ classifiers = [
+   "Operating System :: Unix",
+   "Operating System :: MacOS",
+ ]
+-description = "A package for accessing bigWig files using libBigWig"
++description = "Local cfizz build for bigWig and bigBed access with NumPy"
+ keywords = ["bioinformatics", "bigWig", "bigBed"]
+ name = "pyBigWig"
+-version = "0.3.30"
++version = "0.4.0"
++dependencies = ["numpy>=1.26,<3"]
+ readme = "README.md"
+ requires-python = ">=3.9"
+ license = "MIT"
+ 
++license-files = ["LICENSE.txt", "libBigWig/LICENSE"]
++
++[project.optional-dependencies]
++test = ["pytest>=7"]
++
+ [project.urls]
+-"Bug Tracker" = "https://github.com/deeptools/pyBigWig/issues"
+-"Download" = "https://pypi.python.org/pypi/pyBigWig"
+-"Homepage" = "https://github.com/deeptools/pyBigWig"
++Upstream = "https://github.com/deeptools/pyBigWig"
+ 
+ [tool.setuptools]
+-# Override setuptools autodiscovery algorithm
+-# Only include package test data/source for wheel distribution
+-include-package-data = true
+ packages = ["pyBigWigTest"]
+-
+-# Enable version inference from scm
+-[tool.setuptools_scm]
+-
+-# Target only minimum CPython version 3.9 on linux for wheel build
+-[tool.cibuildwheel]
+-skip = "pp* cp38-* *-manylinux_i686 *_ppc64le *_s390x *-musllinux_x86_64 *-musllinux_i686"
+-
+-[tool.cibuildwheel.linux]
+-# Newer numpy requires a newer gcc
+-manylinux-x86_64-image = "manylinux_2_28"
++include-package-data = true
+diff --git a/setup.py b/setup.py
+index 8fc67be..8f3e8b5 100644
+--- a/setup.py
++++ b/setup.py
+@@ -1,70 +1,35 @@
+-#!/usr/bin/env python
+-from setuptools import setup, Extension
+-from distutils import sysconfig
+ from pathlib import Path
++import shlex
++import shutil
+ import subprocess
+-import glob
+ import sys
+ 
+-srcs = [x for x in 
+-    glob.glob("libBigWig/*.c")]
+-srcs.append("pyBigWig.c")
+-
+-libs=["m", "z"]
+-
+-# do not link to python on mac, see https://github.com/deeptools/pyBigWig/issues/58
+-if 'dynamic_lookup' not in (sysconfig.get_config_var('LDSHARED') or ''):
+-    if sysconfig.get_config_vars('BLDLIBRARY') is not None:
+-        #Note the "-l" prefix!
+-        for e in sysconfig.get_config_vars('BLDLIBRARY')[0].split():
+-            if e[0:2] == "-l":
+-                libs.append(e[2:])
+-    elif sys.version_info[0] >= 3 and sys.version_info[1] >= 3:
+-        libs.append("python%i.%im" % (sys.version_info[0], sys.version_info[1]))
+-    else:
+-        libs.append("python%i.%i" % (sys.version_info[0], sys.version_info[1]))
+-
+-additional_libs = [sysconfig.get_config_var("LIBDIR"), sysconfig.get_config_var("LIBPL")]
+-
+-defines = []
+-try:
+-    foo, _ = subprocess.Popen(['curl-config', '--libs'], stdout=subprocess.PIPE).communicate()
+-    libs.append("curl")
+-    foo = foo.decode().strip().split()
+-except:
+-    foo = []
+-    defines.append(('NOCURL', None))
+-    sys.stderr.write("Either libcurl isn't installed, it didn't come with curl-config, or curl-config isn't in your $PATH. pyBigWig will be installed without support for remote files.\n")
+-
+-for v in foo:
+-    if v[0:2] == '-L':
+-        additional_libs.append(v[2:])
+-
+-include_dirs = ['libBigWig', sysconfig.get_config_var("INCLUDEPY")]
+-
+-# Add numpy build information if numpy is installed as a package
+-try:
+-    import numpy
+-    defines.extend([('WITHNUMPY', None), ('NPY_NO_DEPRECATED_API', 'NPY_1_7_API_VERSION')])
+-
+-    # Ref: https://numpy.org/doc/stable/reference/c-api/coremath.html#linking-against-the-core-math-library-in-an-extension
+-    numpy_include_dir = numpy.get_include()
+-    numpy_library_dir = str(Path(numpy_include_dir) / '..' / 'lib')
+-
+-    include_dirs.append(numpy_include_dir)
+-    additional_libs.append(numpy_library_dir)
+-    libs.append('npymath')
+-# Silently ignore a failed import of numpy
+-except ImportError:
+-    pass
+-
+-module1 = Extension('pyBigWig',
+-                    sources = srcs,
+-                    libraries = libs,
+-                    library_dirs = additional_libs, 
+-                    define_macros = defines,
+-                    include_dirs = include_dirs)
+-
+-setup(
+-    ext_modules=[module1]
+-)
++import numpy as np
++from setuptools import Extension, setup
++
++if int(np.__version__.split(".", 1)[0]) != 2:
++    raise RuntimeError("Build with NumPy 2.x headers for the dual NumPy 1.26 / 2.x ABI.")
++
++numpy_include = Path(np.get_include())
++includes = ["libBigWig", str(numpy_include)]
++library_dirs = [str(numpy_include.parent / "lib")]
++libraries = ["npymath", "m", "z"]
++defines = [("WITHNUMPY", None), ("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")]
++curl_config = shutil.which("curl-config")
++if curl_config:
++    for flag, prefix, dirs in [("--cflags", "-I", includes), ("--libs", "-L", library_dirs)]:
++        flags = subprocess.check_output([curl_config, flag], text=True)
++        dirs.extend(f[2:] for f in shlex.split(flags) if f.startswith(prefix) and f[2:])
++    libraries.append("curl")
++else:
++    defines.append(("NOCURL", None))
++
++setup(ext_modules=[Extension(
++    "pyBigWig",
++    sources=["pyBigWig.c", *sorted(str(p) for p in Path("libBigWig").glob("*.c"))],
++    define_macros=defines,
++    include_dirs=includes,
++    library_dirs=library_dirs,
++    libraries=libraries,
++    runtime_library_dirs=["$ORIGIN/../.."] if sys.platform.startswith("linux") else [],
++)])

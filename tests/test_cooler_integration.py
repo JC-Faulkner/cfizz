@@ -11,6 +11,17 @@ from cfizz.analyze.oe import compute_expected_cis_dataframe
 from cfizz.viz.pileup import cooltools_tad_pileup
 
 
+def _reduce_native_stack(stack, reducer):
+    if reducer is np.nansum:
+        return reducer(stack, axis=0)
+
+    valid_pixels = (~np.isnan(stack)).any(axis=0)
+    result = np.full(stack.shape[1:], np.nan)
+    if valid_pixels.any():
+        result[valid_pixels] = reducer(stack[:, valid_pixels], axis=0)
+    return result
+
+
 @pytest.fixture
 def contact_files(tmp_path):
     # A nonstandard filename ensures detection uses HDF5 groups, not suffixes.
@@ -161,7 +172,8 @@ def test_pileup_keeps_native_snippers_and_named_views(contact_files, normalized,
     actual = cooltools_tad_pileup(clr,features,view_df=view,expected_df=expected,flank=300000,nproc=1,
                                 clr_weight_name=weight)
     # Preserve cfizz's existing even-sized output contract during this API fix.
-    np.testing.assert_allclose(actual,np.nanmean(native[:,:6,:6],axis=0),equal_nan=True)
+    np.testing.assert_allclose(actual, _reduce_native_stack(native[:, :6, :6], np.nanmean),
+                               equal_nan=True)
     with pytest.raises(ValueError,match='at least one feature'):
         cooltools_tad_pileup(clr,features.iloc[:0],view_df=view,flank=300000,nproc=1)
 
@@ -176,7 +188,8 @@ def test_multi_oe_plot_honors_aggregation(contact_files, tmp_path, monkeypatch, 
     features = pd.DataFrame({'chrom':['chr1','chr1'],'start':[1500000,2500000],'end':[1500001,2500001]})
     native = cooltools.pileup(clr,features,expected_df=expected,flank=300000,nproc=1,
         clr_weight_name=weight,expected_value_col='balanced.avg' if balance else 'count.avg')
-    oracle = (np.nanmean if method=='mean' else np.nansum)(native[:,:6,:6],axis=0)
+    reducer = np.nanmean if method == 'mean' else np.nansum
+    oracle = _reduce_native_stack(native[:, :6, :6], reducer)
     captured=[]
     monkeypatch.setattr(api,'save_figure_multi_format',lambda fig,*a,**k: captured.append(fig.axes[0].images[0].get_array().filled(np.nan)))
     try:
@@ -210,10 +223,10 @@ def test_apa_accepts_raw_expected(contact_files, tmp_path, monkeypatch):
         plt.close('all')
 
 
-@pytest.mark.parametrize("method,reduce", [("mean", np.nanmean), ("sum", np.nansum),
-                                            ("median", np.nanmedian)])
+@pytest.mark.parametrize("method,reducer", [("mean", np.nanmean), ("sum", np.nansum),
+                                             ("median", np.nanmedian)])
 @pytest.mark.parametrize("paired", [False, True])
-def test_batched_pileup_matches_native(contact_files, method, reduce, paired, monkeypatch):
+def test_batched_pileup_matches_native(contact_files, method, reducer, paired, monkeypatch):
     from cfizz.analyze._pileup import aggregate_pileup
     from cfizz.analyze.compartment import get_view_df
     clr = open_cooler(contact_files[0], 100000)
@@ -225,7 +238,7 @@ def test_batched_pileup_matches_native(contact_files, method, reduce, paired, mo
     kwargs = dict(view_df=get_view_df(clr), expected_df=cooltools.expected_cis(clr, nproc=1),
                   flank=300000, clr_weight_name="weight", nproc=1)
     native = cooltools.pileup
-    oracle = reduce(native(clr, features.reset_index(drop=True), **kwargs), axis=0)
+    oracle = _reduce_native_stack(native(clr, features.reset_index(drop=True), **kwargs), reducer)
     calls = []
 
     def observe(**opts):

@@ -48,9 +48,10 @@ Outputs:
 ```text
 /out/sampleA/rawdata/sampleA/sampleA_R{1,2}.fq.gz      # fastp-trimmed reads
 /out/sampleA/pairtools/sampleA.bam                      # bwa-mem2 alignment
-/out/sampleA/pairtools/sampleA.pairs.gz                 # pairtools parse
-/out/sampleA/pairtools/sampleA.sorted.pairs.gz          # pairtools sort
-/out/sampleA/pairtools/sampleA.nodups.pairs.gz          # pairtools dedup
+/out/sampleA/pairtools/sampleA.pairs.gz                 # parsed pairs with SAM columns
+/out/sampleA/pairtools/sampleA.sorted.pairs.gz          # sorted pairs with SAM columns
+/out/sampleA/pairtools/sampleA.{nodups,unmapped,dups}.pairs.gz  # split pairs partitions
+/out/sampleA/pairtools/sampleA.{nodups,unmapped,dups}.bam       # split BAM partitions
 /out/sampleA/pairtools/sampleA.nodups.UU.pairs.gz       # pairtools select (final)
 /out/sampleA/pairtools/sampleA.{stats,dedup.stats,select.stats}  # three stats files
 ```
@@ -161,13 +162,15 @@ python3 src/cfizz/preprocessing/stats.py \
 6 steps:
   1. fastp             QC + adapter trimming
   2. bwa-mem2 + samtools view   FASTQ → BAM
-  3. pairtools parse   BAM → pairs.gz
+  3. pairtools parse   BAM → pairs.gz with SAM columns
   4. pairtools sort    sort by (chrom1, chrom2, pos1, pos2)
-  5. pairtools dedup   deduplicate (nodups / unmapped / dups)
+  5. pairtools dedup and split   separate nodups / unmapped / dups into pairs and BAM files
   6. pairtools select  filter by hic/microc condition + pairtools stats
 ```
 
-Skip-if-exists is enabled by default: existing products are skipped. Concurrency is controlled by `--max-parallel`. Each run prints timestamped logs. `set -euo pipefail` stops the pipeline on the first failure.
+Parse retains the SAM records, including read sequences and quality scores, for the split BAM files. With `--tech-type microc`, pairtools adds `read_len1` and `read_len2` and applies an inclusive 50–600 bp filter to both reads, along with MAPQ ≥ 20 on each side and a position difference greater than 500 bp.
+
+The pipeline repeats QC if either cleaned FASTQ is missing, empty or older than either input. It repeats alignment when the cleaned reads change or the BAM fails `samtools quickcheck`. It rebuilds parsed and sorted intermediates that lack required columns, including files generated with `--drop-sam`, and regenerates the downstream pairs, BAMs, and statistics. Switching `--tech-type` also rebuilds these outputs from the alignment BAM. A valid empty BAM partition can be reused. The script checks all split jobs before selecting pairs and reports failures from parallel samples. `--max-parallel` controls sample concurrency.
 
 ### `pairs2mcool.sh` pipeline
 
@@ -180,6 +183,8 @@ Skip-if-exists is enabled by default: existing products are skipped. Concurrency
 Input:  <output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
 Output: <output-root>/<sample_id>/<sample_id>_<base-res>.mcool
 ```
+
+Newer filtered pairs or chromosome sizes trigger a rebuild of both matrices. A newer base `.cool` triggers a rebuild of its `.mcool`. For an explicit list of numeric resolutions, the script reuses an up-to-date `.mcool` when its balanced layers match the requested list plus the base resolution. Cooler progression syntax such as `B` runs `zoomify` again. The script publishes rebuilt files after all resolutions have been balanced.
 
 ### `stats.py` 3-step yield table
 
@@ -197,19 +202,18 @@ The summary block reports, per sample: raw total pairs / final high-quality pair
 |---|---|---|
 | fastp | bioconda | Step 1.1 QC |
 | bwa-mem2 | bioconda | Step 1.2 alignment |
-| samtools | bioconda | Step 1.2 SAM → BAM |
-| pairtools | bioconda | Steps 1.3–1.6 |
+| samtools | bioconda | Steps 1.2 and 1.5 SAM → BAM |
+| pairtools | 1.2.0 (local) | Steps 1.3–1.6 |
 | pairix | bioconda | pairs index (optional) |
 | cooler | bioconda | Steps 2.1–2.3 |
 | ucsc-fetchchromsizes | bioconda | chromosome sizes download (optional) |
 | Python ≥ 3.9 | - | Step 3 `stats.py` |
 
-> The main `environment.yml` covers the first seven tools. If you already have `.mcool` files, skip this directory and use only the core cfizz environment.
+> Install the local pairtools build after creating the Conda environment. See the [installation guide](../../../README.md#installation). If you already have `.mcool` files, skip this directory and use only the core cfizz environment.
 
 ## Notes
 
 - **bwa-mem2 and pairtools sort are memory-hungry**: keep `--max-parallel` at 1 unless you have enough RAM.
-- **Existing products are skipped**: use `--overwrite` or `--no-skip` to force a rerun.
+- Use `--overwrite` or `--no-skip` to force a rerun, for example when changing filter or alignment settings.
 - **Avoid spaces in paths**: directory and file names should not contain spaces; some wrapped CLIs handle them poorly.
 - **`--bwa-index` is an index prefix**: `--bwa-index /ref/hg38.fa` expects `/ref/hg38.fa.{amb,ann,bwt,pac}` etc.; do not include the `.amb` suffix.
-- **microc needs stricter filtering**: with `--tech-type microc`, consider adding `--trim_poly_g` to `--fastp-extra`; the pairtools select condition is stricter.

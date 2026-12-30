@@ -1,6 +1,6 @@
-# CPython 3.12, Linux x86_64. The driver selects NumPy and the two local wheels.
+# CPython 3.12, Linux x86_64. NumPy and all four local wheels come from the driver.
 asciitree==1.0.0
-bioframe==0.8.0
+bioframe==0.8.0+cfizz.1
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.4.2
@@ -29,13 +29,14 @@ networkx==3.7
 numba==0.68.0
 packaging==26.4
 pandas==3.0.6
+pairtools==1.2.0
 patsy==1.0.3
 pillow==13.0.0
 pluggy==1.7.0
-pybigwig==0.3.25
+pybigwig==0.4.0
 pygments==2.21.1
 pyparsing==3.3.4
-pysam==0.24.1
+pysam==0.23.3
 pytest==9.1.1
 python-dateutil==4.0.0
 pyyaml==6.0.5

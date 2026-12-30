@@ -10,6 +10,7 @@
 demo/data/*.mcool binary
 demo/data/*.bw binary
 assets/figures/*.svg linguist-generated=true
+ci/patches/*.patch linguist-generated=true -whitespace eol=lf
 
 # Force LF for cross-platform consistency
 *.py    eol=lf

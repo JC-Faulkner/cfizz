@@ -1,0 +1,845 @@
+diff --git b/LOCAL_FORK.md b/LOCAL_FORK.md
+new file mode 100644
+index 0000000..251d872
+--- /dev/null
++++ b/LOCAL_FORK.md
+@@ -0,0 +1,14 @@
++# pairtools 1.2.0 local derivative
++
++This local release is based on Open2C's pairtools 1.1.3, distributed under the
++upstream MIT license. The package uses the existing pairtools CLI and import
++names. See [CHANGES.md](CHANGES.md) for the local changes.
++
++The Linux x86_64 wheel uses CPython 3.12, NumPy 2.5.2 headers, Cython 3.3.0,
++and conda-forge pysam 0.23.3 (`py312hf5ad864_3`). The build requires NumPy 2.x
++headers and supports NumPy 1.26 and 2.x at runtime. The Cython parser uses the
++pysam binary ABI, so the wheel expects a compatible pysam 0.23.3 installed
++alongside `pairtools` in the same site-packages directory.
++
++The saved upstream archive is [Open2C pairtools v1.1.3](https://github.com/open2c/pairtools/archive/refs/tags/v1.1.3.tar.gz).
++Its SHA-256 is `5d342e18538312d0592b8ab70ff380d3b27e22a5a590c943a17e4b51e543babf`.
+diff --git a/MANIFEST.in b/MANIFEST.in
+index 3b02136..1d8f71b 100644
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -1,6 +1,7 @@
+ include README.md
+ include CHANGES.md
+ include LICENSE
++include LOCAL_FORK.md
+ include pyproject.toml
+ include pytest.ini
+ 
+diff --git a/pairtools/__init__.py b/pairtools/__init__.py
+index c81edf0..fe820a8 100644
+--- a/pairtools/__init__.py
++++ b/pairtools/__init__.py
+@@ -10,6 +10,6 @@ CLI tools to process mapped Hi-C data
+ 
+ """
+ 
+-__version__ = "1.1.3"
++__version__ = "1.2.0"
+ 
+ # from . import lib
+diff --git a/pairtools/cli/select.py b/pairtools/cli/select.py
+index 53dc729..2154868 100644
+--- a/pairtools/cli/select.py
++++ b/pairtools/cli/select.py
+@@ -110,7 +110,7 @@ def select(
+     e.g. wildcard_match(pair_type, 'C*')
+ 
+     - regex_match(x, regex) - True if variable x matches a Python-flavor regex,
+-    e.g. regex_match(chrom1, 'chr\d')
++    e.g. regex_match(chrom1, r'chr\\d')
+ 
+     \b
+     Examples:
+@@ -119,7 +119,7 @@ def select(
+     pairtools select 'COLS[1]==COLS[3]'
+     pairtools select '(chrom1==chrom2) and (abs(pos1 - pos2) < 1e6)'
+     pairtools select '(chrom1=="!") and (chrom2!="!")'
+-    pairtools select 'regex_match(chrom1, "chr\d+") and regex_match(chrom2, "chr\d+")'
++    pairtools select 'regex_match(chrom1, r"chr\\d+") and regex_match(chrom2, r"chr\\d+")'
+ 
+     pairtools select 'True' --chrom-subset mm9.reduced.chromsizes
+ 
+diff --git a/pairtools/cli/sort.py b/pairtools/cli/sort.py
+index 06c63d2..6ea27c7 100644
+--- a/pairtools/cli/sort.py
++++ b/pairtools/cli/sort.py
+@@ -1,12 +1,14 @@
+ #!/usr/bin/env python
+ # -*- coding: utf-8 -*-
+-import io
+-import sys
+-import click
+-import subprocess
++from contextlib import contextmanager
++import os
+ import shutil
++import subprocess
++import sys
+ import warnings
+ 
++import click
++
+ from ..lib import fileio, pairsam_format, headerops
+ from . import cli, common_io_options
+ 
+@@ -158,75 +160,80 @@ def sort_py(
+     **kwargs,
+ ):
+ 
+-    instream = fileio.auto_open(
+-        pairs_path,
+-        mode="r",
+-        nproc=kwargs.get("nproc_in"),
+-        command=kwargs.get("cmd_in", None),
+-    )
+-    outstream = fileio.auto_open(
+-        output,
+-        mode="w",
+-        nproc=kwargs.get("nproc_out"),
+-        command=kwargs.get("cmd_out", None),
++    with _sort_stream(pairs_path, "r", "Input", **kwargs) as instream, _sort_stream(
++        output, "w", "Output", **kwargs
++    ) as outstream:
++        header, body_stream = headerops.get_header(instream)
++        header = headerops.append_new_pg(header, ID=UTIL_NAME, PN=UTIL_NAME)
++        header = headerops.mark_header_as_sorted(header)
++
++        outstream.writelines(l + "\n" for l in header)
++        outstream.flush()
++
++        if compress_program == "auto":
++            if shutil.which("lz4c") is not None:
++                compress_program = "lz4c"
++            else:
++                warnings.warn(
++                    "lz4c is not found. Using gzip for compression of sorted chunks, "
++                    "which results in a minor decrease in performance. Please install "
++                    "lz4c for faster sorting."
++                )
++                compress_program = "gzip"
++
++        command = [
++            "sort",
++            "--stable",
++            f"--field-separator={pairsam_format.PAIRSAM_SEP}",
++            f"--parallel={nproc}",
++            f"--buffer-size={memory}",
++        ]
++        if tmpdir:
++            command.append(f"--temporary-directory={tmpdir}")
++        if compress_program:
++            command.append(f"--compress-program={compress_program}")
++
++        column_names = headerops.extract_column_names(header)
++        for col in [c1, c2, p1, p2, pt, *extra_col]:
++            colindex = int(col) if col.isnumeric() else column_names.index(col) + 1
++            dtype = pairsam_format.DTYPES_PAIRSAM.get(column_names[colindex - 1], str)
++            mode = "n" if issubclass(dtype, int) else ""
++            command.extend(["-k", f"{colindex},{colindex}{mode}"])
++
++        env = dict(os.environ, LC_COLLATE="C", LANG="C")
++        with subprocess.Popen(
++            command, stdin=subprocess.PIPE, stdout=outstream, encoding="utf-8", env=env
++        ) as process:
++            try:
++                with process.stdin:
++                    process.stdin.writelines(body_stream)
++            except BrokenPipeError:
++                if process.wait() == 0:
++                    raise
++            status = process.wait()
++            if status:
++                raise click.ClickException(f"sort exited with status {status}")
++
++
++@contextmanager
++def _sort_stream(path, mode, description, **kwargs):
++    suffix = "in" if mode == "r" else "out"
++    stream = fileio.auto_open(
++        path, mode=mode, nproc=kwargs.get(f"nproc_{suffix}"),
++        command=kwargs.get(f"cmd_{suffix}"),
+     )
+-
+-    header, body_stream = headerops.get_header(instream)
+-    header = headerops.append_new_pg(header, ID=UTIL_NAME, PN=UTIL_NAME)
+-    header = headerops.mark_header_as_sorted(header)
+-
+-    outstream.writelines((l + "\n" for l in header))
+-
+-    outstream.flush()
+-
+-    if compress_program == "auto":
+-        if shutil.which("lz4c") is not None:
+-            compress_program = "lz4c"
+-        else:
+-            warnings.warn(
+-                "lz4c is not found. Using gzip for compression of sorted chunks, "
+-                "which results in a minor decrease in performance. Please install "
+-                "lz4c for faster sorting."
+-            )
+-            compress_program = "gzip"
+-
+-    column_names = headerops.extract_column_names(header)
+-    columns = [c1, c2, p1, p2, pt] + list(extra_col)
+-    # Now generating the "-k <i>,<i><mode>" expressions for all columns.
+-    # If column name is in the default pairsam format and has an integer dtype there, do numerical sorting
+-    cols = []
+-    for col in columns:
+-        colindex = int(col) if col.isnumeric() else column_names.index(col) + 1
+-        cols.append(
+-            f"-k {colindex},{colindex}{'n' if issubclass(pairsam_format.DTYPES_PAIRSAM.get(column_names[colindex-1], str), int) else ''}"
++    if stream is sys.stdin or stream is sys.stdout:
++        yield stream
++        return
++
++    try:
++        yield stream
++    finally:
++        status = stream.close()
++    if status:
++        raise click.ClickException(
++            f"{description} pipeline exited with status {os.waitstatus_to_exitcode(status)}"
+         )
+-    cols = " ".join(cols)
+-    command = rf"""
+-        /bin/bash -c 'export LC_COLLATE=C; export LANG=C; sort 
+-        {cols}
+-        --stable
+-        --field-separator=$'\''{pairsam_format.PAIRSAM_SEP_ESCAPE}'\''
+-        --parallel={nproc}
+-        {f'--temporary-directory={tmpdir}' if tmpdir else ''}
+-        -S {memory}
+-        {f'--compress-program={compress_program}' if compress_program else ''}'
+-        """.replace(
+-        "\n", " "
+-    )
+-    with subprocess.Popen(
+-        command, stdin=subprocess.PIPE, bufsize=-1, shell=True, stdout=outstream
+-    ) as process:
+-        stdin_wrapper = io.TextIOWrapper(process.stdin, "utf-8")
+-        for line in body_stream:
+-            stdin_wrapper.write(line)
+-        stdin_wrapper.flush()
+-        process.communicate()
+-
+-    if instream != sys.stdin:
+-        instream.close()
+-
+-    if outstream != sys.stdout:
+-        outstream.close()
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/pairtools/cli/split.py b/pairtools/cli/split.py
+index 5d36bd3..bfa1e75 100644
+--- a/pairtools/cli/split.py
++++ b/pairtools/cli/split.py
+@@ -1,7 +1,6 @@
+ #!/usr/bin/env python
+ # -*- coding: utf-8 -*-
+ import sys
+-import pipes
+ import click
+ 
+ from ..lib import fileio, pairsam_format, headerops
+diff --git a/pairtools/lib/dedup_cython.pyx b/pairtools/lib/dedup_cython.pyx
+index a026e4c..aa77e71 100644
+--- a/pairtools/lib/dedup_cython.pyx
++++ b/pairtools/lib/dedup_cython.pyx
+@@ -15,6 +15,7 @@ import cython
+ 
+ cimport numpy as np
+ cimport cython
++from libc.stdint cimport int64_t
+ 
+ 
+ ### Online deduplicator used in pairtools.dedup Cython:
+@@ -67,12 +68,15 @@ cdef class OnlineDuplicateDetector(object):
+ 
+     def _shrink(self):
+         if self.returnData == 1:
+-            firstret = self.rm[:self.low]
+-            retainMask = (np.asarray(firstret) == False)
+-            del firstret
+-            ret = []
+-            for ar in [self.c1, self.c2, self.p1, self.p2, self.s1, self.s2]:
+-                ret.append(np.asarray(ar)[:self.low][retainMask])
++            retain_mask = np.asarray(self.rm[:self.low]) == 0
++            ret = [
++                np.asarray(self.c1[:self.low])[retain_mask],
++                np.asarray(self.c2[:self.low])[retain_mask],
++                np.asarray(self.p1[:self.low])[retain_mask],
++                np.asarray(self.p2[:self.low])[retain_mask],
++                np.asarray(self.s1[:self.low])[retain_mask],
++                np.asarray(self.s2[:self.low])[retain_mask],
++            ]
+         self.c1 = self.c1[self.low:]
+         self.c2 = self.c2[self.low:]
+         self.p1 = self.p1[self.low:]
+@@ -95,7 +99,7 @@ cdef class OnlineDuplicateDetector(object):
+ 
+     def _run(self, finish=False):
+         cdef int finishing = 0
+-        cdef int extraCondition
++        cdef int64_t distance1, distance2
+ 
+         if finish:
+             finishing = 1
+@@ -122,38 +126,26 @@ cdef class OnlineDuplicateDetector(object):
+                 self.high += 1
+                 continue
+ 
+-            # if we jumped too far, continue
++            # Widen before subtracting or summing two int32 positions.
++            distance1 = <int64_t>self.p1[self.high] - self.p1[self.low]
+             if ((self.c1[self.high] != self.c1[self.low]) or
+-                (self.p1[self.high] - self.p1[self.low] > self.max_mismatch)   or
+-                (self.p1[self.high] - self.p1[self.low] < 0  )):
++                (distance1 > self.max_mismatch) or (distance1 < 0)):
+                 self.low += 1
+                 self.high = self.low + 1  # restart high
+                 continue
+ 
+-            if self.methodid == 0:
+-                extraCondition = max(
+-                    abs(self.p1[self.low] - self.p1[self.high]),
+-                    abs(self.p2[self.low] - self.p2[self.high])) <= self.max_mismatch
+-            elif self.methodid == 1:
+-                # sum of distances <= max_mismatch
+-                extraCondition = (
+-                    abs(self.p1[self.low] - self.p1[self.high]) +
+-                    abs(self.p2[self.low] - self.p2[self.high]) <= self.max_mismatch
+-                )
+-            else:
+-                raise ValueError(
+-                    "Unknown method id, this should not happen. "
+-                    "Check code of this function.")
+-
+             if ((self.c2[self.low] == self.c2[self.high]) and
+                     (self.s1[self.low] == self.s1[self.high]) and
+-                    (self.s2[self.low] == self.s2[self.high]) and
+-                    extraCondition):
+-                self.rm[self.high] = 1
+-                if self.keep_parent_id == 1:
+-                    self.parent_idxs[self.high] = self.low
+-                self.high += 1
+-                continue
++                    (self.s2[self.low] == self.s2[self.high])):
++                distance2 = <int64_t>self.p2[self.high] - self.p2[self.low]
++                if distance2 < 0:
++                    distance2 = -distance2
++                if self.methodid == 1:
++                    distance2 += distance1
++                if distance2 <= self.max_mismatch:
++                    self.rm[self.high] = 1
++                    if self.keep_parent_id == 1:
++                        self.parent_idxs[self.high] = self.low
+             self.high += 1
+ 
+         return self._shrink()
+@@ -175,4 +167,4 @@ cdef class OnlineDuplicateDetector(object):
+         return self._run(finish=True)
+ 
+     def getLen(self):
+-        return int(self.N)
+\ No newline at end of file
++        return int(self.N)
+diff --git a/pairtools/lib/fileio.py b/pairtools/lib/fileio.py
+index c49bc10..4ae2164 100644
+--- a/pairtools/lib/fileio.py
++++ b/pairtools/lib/fileio.py
+@@ -1,12 +1,21 @@
++import os
++import shlex
+ import shutil
+-import pipes
+ import subprocess
+ import sys
+ 
++
+ class ParseError(Exception):
+     pass
+ 
+ 
++def _open_pipeline(path, mode, command):
++    # Preserve shell syntax in --cmd-in and --cmd-out, quoting the filename.
++    redirect = {"r": "<", "w": ">", "a": ">>"}[mode]
++    stream_mode = "r" if mode == "r" else "w"
++    return os.popen(f"{command} {redirect} {shlex.quote(path)}", stream_mode)
++
++
+ def auto_open(path, mode, nproc=1, command=None):
+     """Guess the file format from the extension and use the corresponding binary
+     to open it for reading or writing. If the extension is not known, open the
+@@ -16,141 +25,67 @@ def auto_open(path, mode, nproc=1, command=None):
+     with `nproc`.
+ 
+     If `command` is supplied, use it to open the file instead of auto-guessing.
+-    The command must accept the filename as the last argument, accept input
+-    through stdin and print output into stdout.
++    The command must accept input through stdin and print output to stdout.
+ 
+-    Supported extensions and binaries (with comments):
++    Supported extensions and binaries:
+     .bam - samtools view (allows parallel writing)
+-    .gz - pbgzip if available, otherwise bgzip
++    .gz - pbgzip, bgzip, or gzip
+     .lz4 - lz4c (does not support parallel execution)
+     """
+ 
+-    # Empty filepath or False provided
+     if not path or path == "-":
+         if mode == "r":
+             return sys.stdin
+         if mode == "w":
+             return sys.stdout
+ 
++    path = os.fspath(path)
++
+     if command:
++        if mode not in ("r", "w"):
++            raise ValueError(f"Unknown mode : {mode}")
++        return _open_pipeline(path, mode, command)
++
++    if path.endswith(".bam"):
++        if mode not in ("r", "w"):
++            raise ValueError(f"Unknown mode for .bam : {mode}")
++        if not shutil.which("samtools"):
++            action = "decompress input" if mode == "r" else "compress output"
++            raise ValueError(f"samtools is not found, cannot {action}")
+         if mode == "w":
+-            t = pipes.Template()
+-            t.append(command, "--")
+-            f = t.open(path, "w")
+-        elif mode == "r":
+-            t = pipes.Template()
+-            t.append(command, "--")
+-            f = t.open(path, "r")
+-        else:
+-            raise ValueError("Unknown mode : {}".format(mode))
+-        return f
+-
+-    elif path.endswith(".bam"):
+-        if shutil.which("samtools") is None:
+-            raise ValueError(
+-                {
+-                    "w": "samtools is not found, cannot compress output",
+-                    "r": "samtools is not found, cannot decompress input",
+-                }[mode]
+-            )
+-        if mode == "w":
+-            t = pipes.Template()
+-            t.append(
+-                "samtools view -bS {} -".format(
+-                    "-@ " + str(nproc - 1) if nproc > 1 else ""
+-                ),
+-                "--",
+-            )
+-            f = t.open(path, "w")
+-        elif mode == "r":
+-            t = pipes.Template()
+-            t.append("samtools view -h", "--")
+-            f = t.open(path, "r")
+-        else:
+-            raise ValueError("Unknown mode for .bam : {}".format(mode))
+-        return f
+-
+-    elif path.endswith(".gz"):
+-        if shutil.which("pbgzip") is not None:
+-            if mode == "w":
+-                t = pipes.Template()
+-                t.append("pbgzip -c -n {}".format(nproc), "--")
+-                f = t.open(path, "w")
+-            elif mode == "a":
+-                t = pipes.Template()
+-                t.append("pbgzip -c -n {} $IN >> $OUT".format(nproc), "ff")
+-                f = t.open(path, "w")
+-            elif mode == "r":
+-                t = pipes.Template()
+-                t.append("pbgzip -dc -n {}".format(nproc), "--")
+-                f = t.open(path, "r")
+-            else:
+-                raise ValueError("Unknown mode for .gz : {}".format(mode))
+-        elif shutil.which("bgzip") is not None:
+-            if mode == "w":
+-                t = pipes.Template()
+-                t.append("bgzip -c -@ {}".format(nproc), "--")
+-                f = t.open(path, "w")
+-            elif mode == "a":
+-                t = pipes.Template()
+-                t.append("bgzip -c -@ {} $IN >> $OUT".format(nproc), "ff")
+-                f = t.open(path, "w")
+-            elif mode == "r":
+-                t = pipes.Template()
+-                t.append("bgzip -dc -@ {}".format(nproc), "--")
+-                f = t.open(path, "r")
+-            else:
+-                raise ValueError("Unknown mode for .gz : {}".format(mode))
+-        elif shutil.which("gzip") is not None:
+-            if mode == "w":
+-                t = pipes.Template()
+-                t.append("gzip -c", "--")
+-                f = t.open(path, "w")
+-            elif mode == "a":
+-                t = pipes.Template()
+-                t.append("gzip -c $IN >> $OUT", "ff")
+-                f = t.open(path, "w")
+-            elif mode == "r":
+-                t = pipes.Template()
+-                t.append("gzip -dc", "--")
+-                f = t.open(path, "r")
+-            else:
+-                raise ValueError("Unknown mode for .gz : {}".format(mode))
+-        else:
+-            raise ValueError(
+-                {
+-                    "w": "pbgzip, bgzip and gzip are not found, cannot compress output",
+-                    "a": "pbgzip, bgzip and gzip are is not found, cannot compress output",
+-                    "r": "pbgzip, bgzip and gzip are is not found, cannot decompress input",
+-                }[mode]
+-            )
+-        return f
+-    elif path.endswith(".lz4"):
+-        if shutil.which("lz4c") is None:
+-            raise ValueError(
+-                {
+-                    "w": "lz4c is not found, cannot compress output",
+-                    "a": "lz4c is not found, cannot compress output",
+-                    "r": "lz4c is not found, cannot decompress input",
+-                }[mode]
+-            )
+-        if mode == "w":
+-            t = pipes.Template()
+-            t.append("lz4c -cz", "--")
+-            f = t.open(path, "w")
+-        elif mode == "a":
+-            t = pipes.Template()
+-            t.append("lz4c -cz $IN >> $OUT", "ff")
+-            f = t.open(path, "w")
+-        elif mode == "r":
+-            t = pipes.Template()
+-            t.append("lz4c -cd", "--")
+-            f = t.open(path, "r")
+-        else:
+-            raise ValueError("Unknown mode : {}".format(mode))
+-        return f
+-    else:
+-        return open(path, mode)
++            threads = f" -@ {nproc - 1}" if nproc > 1 else ""
++            return _open_pipeline(path, mode, f"samtools view -bS{threads} -")
++        return _open_pipeline(path, mode, "samtools view -h")
++
++    if path.endswith(".gz"):
++        if mode not in ("r", "w", "a"):
++            raise ValueError(f"Unknown mode for .gz : {mode}")
++        flags = "-dc" if mode == "r" else "-c"
++        threads = shlex.quote(str(nproc))
++        # pbgzip only understands BGZF input. HTSlib also reads plain gzip.
++        if mode == "r" and shutil.which("bgzip"):
++            return _open_pipeline(path, mode, f"bgzip -dc -@ {threads}")
++        if mode == "r" and shutil.which("gzip"):
++            return _open_pipeline(path, mode, "gzip -dc")
++        if shutil.which("pbgzip"):
++            return _open_pipeline(path, mode, f"pbgzip {flags} -n {threads}")
++        if shutil.which("bgzip"):
++            return _open_pipeline(path, mode, f"bgzip {flags} -@ {threads}")
++        if shutil.which("gzip"):
++            return _open_pipeline(path, mode, f"gzip {flags}")
++        action = "decompress input" if mode == "r" else "compress output"
++        raise ValueError(f"pbgzip, bgzip and gzip are not found, cannot {action}")
++
++    if path.endswith(".lz4"):
++        if mode not in ("r", "w", "a"):
++            raise ValueError(f"Unknown mode : {mode}")
++        if not shutil.which("lz4c"):
++            action = "decompress input" if mode == "r" else "compress output"
++            raise ValueError(f"lz4c is not found, cannot {action}")
++        flags = "-cd" if mode == "r" else "-cz"
++        return _open_pipeline(path, mode, f"lz4c {flags}")
++
++    return open(path, mode)
+ 
+ 
+ class PipedIO:
+diff --git a/pairtools/lib/stats.py b/pairtools/lib/stats.py
+index e008314..9d27efc 100644
+--- a/pairtools/lib/stats.py
++++ b/pairtools/lib/stats.py
+@@ -12,6 +12,13 @@ from .._logging import get_logger
+ logger = get_logger()
+ 
+ 
++def _count_fraction(count, total):
++    if total != 0:
++        return count / total
++    # Preserve undefined fractions and expose inconsistent nonzero counts.
++    return np.copysign(np.inf, count) if count else np.nan
++
++
+ def parse_number(s):
+     if s.isdigit():
+         return int(s)
+@@ -388,90 +395,56 @@ class PairCounter(Mapping):
+ 
+ 
+     def find_dist_freq_convergence_distance(self, rel_threshold):
+-        """Finds the largest distance at which the frequency of pairs of reads 
+-        with different strands deviates from their average by the specified 
+-        relative threshold."""
+-        
++        """Find the largest distance bin with strand frequencies above the relative deviation threshold."""
+         out = {}
+-        all_strands = ["++", "--", "-+", "+-"]
++        all_strands = ("++", "--", "-+", "+-")
+ 
+-        for filter in self.filters:
+-            out[filter] = {}
+-            
+-            dist_freqs_by_strands = {
+-                strands: np.array(list(self._stat[filter]["dist_freq"][strands].values()))
+-                for strands in all_strands}
+-            
+-            # Calculate the average frequency of pairs with different strands
+-            avg_freq_all_strands = np.mean(np.vstack(list(dist_freqs_by_strands.values())), axis=0)
+-
+-            # Calculate the largest distance at which the frequency of pairs of at least one strand combination deviates from the average by the given threshold
+-            rel_deviations = {strands: np.nan_to_num(
+-                np.abs(dist_freqs_by_strands[strands] - avg_freq_all_strands) 
+-                / avg_freq_all_strands)
+-                  for strands in all_strands}
+-            
+-            idx_maxs = {strand:0 for strand in all_strands}
+-            for strands in all_strands:
+-                bin_exceeds = rel_deviations[strands] > rel_threshold
+-                if np.any(bin_exceeds):
+-                    idx_maxs[strands] = np.max(np.nonzero(bin_exceeds))
++        for filter_name in self.filters:
++            stats = self._stat[filter_name]
++            frequencies = np.array([list(stats["dist_freq"][strands].values()) for strands in all_strands])
++            average = frequencies.mean(axis=0)
++            deviations = np.abs(frequencies - average)
++            # An empty bin has zero deviation. Divide wherever either operand is nonzero.
++            np.divide(deviations, average, out=deviations, where=(average != 0) | (deviations != 0))
++            strand_indices, bin_indices = np.nonzero(deviations > rel_threshold)
+ 
+-            # Find the largest distance and the strand combination where frequency of pairs deviates from the average by the given threshold:
+             convergence_bin_idx = 0
+-            convergence_strands = '??'
+-            convergence_dist = '0'
+-
+-            for strands in all_strands:
+-                if (idx_maxs[strands] > convergence_bin_idx):
+-                    convergence_bin_idx = idx_maxs[strands]
+-                    convergence_strands = strands
+-
+-                    if idx_maxs[strands] < len(self._dist_bins):
+-                        convergence_dist = self._dist_bins[convergence_bin_idx+1]
++            convergence_strands = "??"
++            convergence_dist = "0"
++            if bin_indices.size:
++                # argmax keeps the first strand combination when bins tie.
++                latest = bin_indices.argmax()
++                if bin_indices[latest] > 0:
++                    convergence_bin_idx = bin_indices[latest]
++                    convergence_strands = all_strands[strand_indices[latest]]
++                    upper_edge = convergence_bin_idx + 1
++                    if upper_edge < len(self._dist_bins):
++                        convergence_dist = self._dist_bins[upper_edge]
+                     else:
+-                        convergence_dist = np.iinfo(np.int64)
+-                    
+-            
+-            out[filter]["convergence_dist"] = convergence_dist
+-            out[filter]["strands_w_max_convergence_dist"] = convergence_strands
+-            out[filter]['convergence_rel_diff_threshold'] = rel_threshold
+-
+-            out[filter]['n_cis_pairs_below_convergence_dist'] = {
+-                strands:dist_freqs_by_strands[strands][:convergence_bin_idx+1].sum() for strands in all_strands
+-                for strands in all_strands
++                        convergence_dist = np.iinfo(np.int64).max
++
++            cutoff = convergence_bin_idx + 1
++            below = dict(zip(all_strands, frequencies[:, :cutoff].sum(axis=1)))
++            above_total = frequencies[:, cutoff:].sum()
++            result = {
++                "convergence_dist": convergence_dist,
++                "strands_w_max_convergence_dist": convergence_strands,
++                "convergence_rel_diff_threshold": rel_threshold,
++                "n_cis_pairs_below_convergence_dist": below,
++                "n_cis_pairs_below_convergence_dist_all_strands": sum(below.values()),
++                "n_cis_pairs_above_convergence_dist_all_strands": above_total,
+             }
+ 
+-            out[filter]['n_cis_pairs_below_convergence_dist_all_strands'] = sum(
+-                list(out[filter]['n_cis_pairs_below_convergence_dist'].values())) 
++            norms = {key: stats[key] for key in ("cis", "total_mapped")}
++            if "total_nodups" in stats:
++                norms["total_nodups"] = stats["total_nodups"]
++            for key, total in norms.items():
++                fractions = {strands: _count_fraction(count, total) for strands, count in below.items()}
++                result[f"frac_{key}_in_cis_below_convergence_dist"] = fractions
++                result[f"frac_{key}_in_cis_below_convergence_dist_all_strands"] = sum(fractions.values())
++                result[f"frac_{key}_in_cis_above_convergence_dist_all_strands"] = _count_fraction(above_total, total)
+ 
+-            n_cis_pairs_above_convergence_dist = {
+-                strands:dist_freqs_by_strands[strands][convergence_bin_idx+1:].sum() for strands in all_strands
+-                for strands in all_strands
+-            }
+-            
+-            out[filter]['n_cis_pairs_above_convergence_dist_all_strands'] = sum(
+-                list(n_cis_pairs_above_convergence_dist.values())) 
+-
+-            norms = dict(
+-                cis=self._stat[filter]['cis'],
+-                total_mapped=self._stat[filter]['total_mapped']
+-            )
+-
+-            if 'total_nodups' in self._stat[filter]:
+-                norms['total_nodups'] = self._stat[filter]['total_nodups']
+-
+-            for key, norm_factor in norms.items():
+-                out[filter][f'frac_{key}_in_cis_below_convergence_dist'] = {
+-                    strands: n_cis_pairs / norm_factor 
+-                    for strands, n_cis_pairs in out[filter]['n_cis_pairs_below_convergence_dist'].items()
+-                }
+-
+-                out[filter][f'frac_{key}_in_cis_below_convergence_dist_all_strands'] = sum(
+-                    list(out[filter][f'frac_{key}_in_cis_below_convergence_dist'].values()))
+-
+-                out[filter][f'frac_{key}_in_cis_above_convergence_dist_all_strands'] = (
+-                    sum(list(n_cis_pairs_above_convergence_dist.values())) / norm_factor )
++            out[filter_name] = result
+ 
+         return out
+ 
+@@ -1100,22 +1073,36 @@ def estimate_library_complexity(nseq, ndup, nopticaldup=0):
+     Returns
+     -------
+     float
+-        Estimated complexity
++        Estimated complexity, or infinity if there are no effective duplicates.
+     """
+     nseq = nseq - nopticaldup
+     if nseq == 0:
+-        logger.warning("Empty of fully duplicated library, can't estimate complexity")
++        logger.warning("Empty or fully duplicated library, can't estimate complexity")
+         return 0
+     ndup = ndup - nopticaldup
++    if ndup == 0:
++        return float("inf")
++
+     u = (nseq - ndup) / nseq
+     if u == 0:
+         logger.warning(
+             "All the sequences are duplicates. Do you run complexity estimation on duplicates file?"
+         )
+         return 0
+-    seq_to_complexity = special.lambertw(-np.exp(-1 / u) / u).real + 1 / u
+-    complexity = float(nseq / seq_to_complexity)  # clean np.int64 data type
+-    return complexity
++
++    duplicate_fraction = ndup / nseq
++    if 0 < duplicate_fraction < 1e-3:
++        # Series for x in 1 - d = (1 - exp(-x)) / x, where d is the
++        # duplicate fraction and x is the ratio of sequences to complexity.
++        # Near d = 0 the Lambert W argument rounds toward its branch point.
++        seq_to_complexity = duplicate_fraction * (
++            2 + duplicate_fraction * (
++                4 / 3 + duplicate_fraction * (10 / 9 + duplicate_fraction * 136 / 135)
++            )
++        )
++    else:
++        seq_to_complexity = special.lambertw(-np.exp(-1 / u) / u).real + 1 / u
++    return float(nseq / seq_to_complexity)
+ 
+ 
+ def analyse_bytile_duplicate_stats(df_dups, tile_dup_regex=False):
+@@ -1154,7 +1141,7 @@ def analyse_bytile_duplicate_stats(df_dups, tile_dup_regex=False):
+ 
+ 
+ def extract_tile_info(series, regex=False):
+-    """Extract the name of the tile for each read name in the series
++    r"""Extract the name of the tile for each read name in the series
+     Parameters
+     ----------
+     series : pd.Series
+diff --git a/pyproject.toml b/pyproject.toml
+index d141c7c..1e2feaf 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,17 +4,17 @@ dynamic = ['version',]
+ 
+ dependencies = [
+     'cython',
+-    'numpy>=1.10',
++    'numpy>=1.26,<3',
+     'click>=6.6',
+     'scipy>=1.7.0',
+     'pandas>=1.3.4',
+-    'pysam>=0.15.0',
++    'pysam==0.23.3',
+     'pyyaml',
+     'bioframe>=0.3.3',
+ ]
+ requires-python = ">=3.9"
+ 
+-description = "CLI tools to process mapped Hi-C data"
++description = "CLI tools to process mapped Hi-C data (local derivative of Open2C pairtools)"
+ authors = [
+   {name = "Open2C", email = "open.chromosome.collective@gmail.com"},
+ ]
+@@ -70,8 +70,9 @@ pairtools = "pairtools.cli:cli"
+ 
+ [build-system]
+ requires = [
+-    "setuptools", 
+-    "cython", 
+-    "numpy", 
+-    "pysam"]
++    "setuptools>=68",
++    "cython>=3.2.9,<4",
++    "numpy>=2,<3",
++    "pysam==0.23.3",
++]
+ build-backend = "setuptools.build_meta"
+diff --git a/setup.py b/setup.py
+index a765afe..b136ffc 100644
+--- a/setup.py
++++ b/setup.py
+@@ -4,6 +4,7 @@ import io
+ import os
+ import re
+ import glob
++import sys
+ 
+ 
+ from setuptools import find_packages, setup
+@@ -46,11 +47,22 @@ def get_ext_modules():
+   
+         if 'pysam' in name:
+             import pysam
++
++            libraries = pysam.get_libraries()
++            if sys.platform.startswith("linux"):
++                # Link without encoding the build environment's pysam paths.
++                library_dirs = list(dict.fromkeys(os.path.dirname(lib) for lib in libraries))
++                link_args = ["-l:" + os.path.basename(lib) for lib in libraries]
++                link_args.append("-Wl,--enable-new-dtags,-rpath,$ORIGIN/../../pysam")
++            else:
++                library_dirs = []
++                link_args = libraries
+             ext_modules.append(
+                 Extension(
+                     name,
+                     [src_file],
+-                    extra_link_args=pysam.get_libraries(),
++                    library_dirs=library_dirs,
++                    extra_link_args=link_args,
+                     include_dirs=pysam.get_include(),
+                     define_macros=pysam.get_defines(),
+                 )

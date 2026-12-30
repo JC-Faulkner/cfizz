@@ -1,10 +1,7 @@
 # cfizz conda environment
-# 一键创建:
+# 创建基础环境后，按 README 安装三个本地构建包和 Bioframe 补丁。
 #   micromamba env create -f environment.yml
 #   micromamba activate cfizz
-#   # Install custom cooltools 0.8.0 as described in README.md
-#   pip install -r requirements.txt
-#   pip install -e .
 
 name: cfizz
 channels:
@@ -18,8 +15,8 @@ dependencies:
   - pip
 
   # === 数值 / 数据栈 ===
-  - numpy>=1.26,<2
-  - pandas>=1.5
+  - numpy=2.5.5
+  - pandas>=1.5.1
   - scipy>=1.10
   - cytoolz>=0.12
 
@@ -28,29 +25,40 @@ dependencies:
   - seaborn>=0.11
 
   # === Hi-C 核心:矩阵 I/O + 算法 ===
-  - cooler>=0.10.4,<0.13
-  # Install the custom cooltools 0.8.0 wheel separately (see README).
+  - cooler=0.12.1
+  # The three locally versioned packages are installed after the Conda solve.
   - bioframe>=0.6
 
-  # === BigWig 读写(7_x 整合图 + 4_1 demo 必需) ===
-  - pybigwig>=0.3
+  # === 本地扩展构建及 BigWig 读写 ===
+  - libcurl
+  - zlib
+  - setuptools>=77.0.3
+  - wheel
+  - packaging
+  - click>=7
+  - pyyaml
+  - multiprocess
+  - joblib
+  - requests
 
   # === 辅助(统计 + 性能) ===
   - scikit-image>=0.20
-  - scikit-learn>=1.0
+  - scikit-learn>=1.1.2
   - statsmodels>=0.13
   - patsy>=0.5          # statsmodels 依赖
   - h5py>=3.0
   - pyarrow>=10.0       # cooler/cooltools 大文件底层
-  - numba>=0.56
-  - cython>=3.0
+  - numba=0.68.0
+  - cython=3.3.0
   - tqdm>=4.60
 
   # === Hi-C 生态工具(cooler/pairtools 链) ===
   - htslib>=1.18         # samtools/pysam 底层
   - samtools>=1.18       # BAM 处理
-  - pysam>=0.22          # samtools 的 Python 绑定
-  - pairtools>=1.0       # Hi-C pairs 文件处理
+  - pysam=0.23.3         # 与 pairtools 1.2.0 的二进制接口一致
+  - pbgzip
+  - lz4-c
+  - coreutils
   - pairix>=0.3          # pairtools 配套索引
   - pyfaidx>=0.7         # FASTA 索引(若用户备 fasta)
   - ucsc-fetchchromsizes # cooler/cooltools 初始化

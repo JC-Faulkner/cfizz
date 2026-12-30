@@ -1,37 +1,78 @@
 # Testing and using the local cfizz build
 
-## Verify installed wheels on Linux x86-64
+## Prepare sources offline
 
-Run these commands in the cfizz checkout with Python 3.12, Git and a C compiler.
-The driver uses temporary environments and leaves the active environment alone.
+Run source preparation from the cfizz checkout with Python 3.12 and Git.
+Use a cache directory containing `cooltools/` (a Git checkout with the pinned
+commit and its files), `pairtools.tar.gz` and `pybigwig.tar.gz`. The preparation script lists
+the commit, archive URLs and expected SHA-256 digests. It checks both archives
+and applies the patches in `ci/patches`. Choose a new output directory.
+[Source preparation script](../ci/prepare_sources.py)
 
 ```bash
-git clone https://github.com/JC-Faulkner/cooltools.git ../cooltools-test
-git -C ../cooltools-test checkout --detach 6ccc2991faa20d209cd8b48a753713c6d9e0449c
-python3.12 ci/check_compatibility.py ../cooltools-test --wheel-dir ../cfizz-wheels
+python ci/prepare_sources.py ../cfizz-sources --cache /path/to/source-cache
 ```
 
-The pinned custom cooltools source builds with NumPy 2 headers and Cython 3.
-The driver compiles it with NumPy 2.5.2 and Cython 3.3.0 without patching the
-source. The runtime range is `numpy>=1.26,<3`. The [workflow](../.github/workflows/compatibility.yml)
-installs the same two wheels with NumPy 1.26.4 and 2.5.2 separately, runs
-`pip check`, checks the imported package and extension locations, and runs
-the cfizz tests. The two wheels are exported only after both runs pass.
+Continue with the source install in the README. A fully offline install also
+needs the Conda packages and any pip dependencies available locally.
+[Installation](../README.md#installation)
 
-To reproduce one of the tested analysis environments with those wheels, use a
-fresh Python 3.12 environment. Choose one NumPy version.
+## Patch Bioframe 0.8.0 for pandas 3
+
+If your environment uses Bioframe 0.8.0 with pandas 3, use the local
+`0.8.0+cfizz.1` wheel to fix single-column grouping warnings in Bioframe's
+`merge` and `cluster`. Run these commands from the cfizz checkout after
+preparing `../cfizz-sources` and activating your environment. The helper
+verifies the upstream wheel's digest before patching it. For offline use,
+place the original `bioframe-0.8.0-py3-none-any.whl` in the source directory
+and skip `pip download`.
+
+```bash
+(
+  cd ../cfizz-sources
+  python -m pip download --only-binary=:all: --no-deps bioframe==0.8.0
+  python cooltools-local/compat/bioframe/patch_bioframe_wheel.py bioframe-0.8.0-py3-none-any.whl
+  python -m pip install --no-deps ./bioframe-0.8.0+cfizz.1-py3-none-any.whl
+)
+```
+
+## Verify installed wheels on Linux x86-64
+
+Use CPython 3.12 with `venv`, Git, GCC and G++, plus libcurl and zlib headers
+and `curl-config` for the pyBigWig build. The workflow also installs `samtools`,
+`tabix` and `lz4` for preprocessing. On Ubuntu, you can install the system
+dependencies with the following command. [Compatibility workflow](../.github/workflows/compatibility.yml)
+
+```bash
+sudo apt-get install build-essential git samtools tabix lz4 libcurl4-openssl-dev zlib1g-dev
+```
+
+Run from the cfizz checkout. Use the same source directory as in the README
+if you already prepared it.
+
+```bash
+python3.12 ci/prepare_sources.py ../cfizz-sources
+python3.12 ci/check_compatibility.py ../cfizz-sources/cooltools-local --wheel-dir ../cfizz-wheels
+```
+
+The driver builds cfizz, cooltools, pairtools and pyBigWig wheels in a temporary
+environment with NumPy 2.5.5, Cython 3.3.0 and pysam 0.23.3. It prepares the
+patched Bioframe wheel and installs the same five wheels in separate NumPy
+1.26.4 and 2.5.5 environments. Each run checks the dependencies and import
+locations and runs the cfizz tests, including the Hi-C and Micro-C preprocessing
+fixtures that start from a BAM file. The driver exports the wheels after both
+runs pass.
+
+To reproduce a tested wheel environment, choose `numpy==1.26.4` or
+`numpy==2.5.5` and install in a fresh Python 3.12 environment with the same
+system libraries. Use the README's source build for a Conda environment so
+pairtools builds against the installed pysam binary.
 
 ```bash
 python3.12 -m venv ../cfizz-check
 ../cfizz-check/bin/python -m pip install -r ci/requirements-py312.txt numpy==1.26.4 ../cfizz-wheels/*.whl
 ../cfizz-check/bin/python -m pip check
 ```
-
-The wheels contain a local cooltools build under version 0.8.0. Keep them
-separate from the original NumPy 1.x build. Only the listed versions were
-tested. The check covers cfizz analysis, plotting and the optional pyHICCUPS
-caller. FASTQ preprocessing, pairtools, system binaries and a complete conda
-solve are outside its scope.
 
 ## Control pileup memory
 
@@ -56,6 +97,9 @@ above 32 MiB to temporary storage to preserve the global percentile filter.
 If strict trimming excludes every observation in a small or tied set, the
 calculation uses the finite windows. The NPY boundary plot reads mapped
 windows and skips incomplete edge windows.
+
+For TAD O/E plots, select `method="mean"` to average snippets. The default
+`method="sum"` adds them. Unbalanced O/E uses `count.avg`.
 
 ## Reuse and compare compartment calls
 
@@ -89,18 +133,3 @@ duplicate or mismatched bins, retains the original sign and reports the number
 of jointly usable bins. Weakly phased and unassigned calls do not count as
 agreement. Read the paired fraction alongside correlation and agreement.
 A subsample shares reads with its parent and measures depth sensitivity.
-
-## Earlier preprocessing check
-
-On 2026-11-16, a separate Python 3.12 experiment compared NumPy 1.26.4 and
-2.5.2 with cooler 0.12.1, cooltools 0.8.0 and a rebuilt pairtools 1.1.3.
-The 100 kb and 25 kb compartment vectors and boundary pileups agreed. The
-largest other numerical difference was 4.97e-14 across 24 workflow checks.
-The BAM-to-pairs-to-balanced-mcool fixture produced identical retained records,
-pixels and weights at three resolutions.
-
-That pairtools wheel linked to a local PySam installation. Rebuilding the
-analysis wheels above does not reproduce that preprocessing environment.
-
-For TAD O/E plots, select `method="mean"` to average snippets. The default
-`method="sum"` adds them. Unbalanced O/E uses `count.avg`.

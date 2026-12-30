@@ -65,7 +65,7 @@ cfizz is a Python library for chromatin conformation capture data (Hi-C/Micro-C)
 
 ## Installation
 
-cfizz requires **Python ≥ 3.9**. We recommend creating a micromamba (or conda) environment and installing the package with pip.
+Use Micromamba or Conda on Linux for this checkout. The environment file sets up **Python 3.12**, **NumPy 2.5.5** and **pysam 0.23.3**. Have Git and C/C++ compilers available.
 
 ### 1. Create a conda environment
 
@@ -75,36 +75,21 @@ micromamba env create -f environment.yml
 micromamba activate cfizz
 ```
 
-The conda environment uses Python 3.12 and NumPy 1.26. Install the custom
-cooltools 0.8.0 build in that environment before installing cfizz.
+With Conda, run `conda env create -f environment.yml` and `conda activate cfizz`.
+
+### 2. Build the local dependencies and install cfizz
 
 ```bash
-python -m pip install "cooltools @ git+https://github.com/JC-Faulkner/cooltools.git@6ccc2991faa20d209cd8b48a753713c6d9e0449c"
+python ci/prepare_sources.py ../cfizz-sources
+python -m pip install --no-build-isolation --no-deps \
+  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-For isolated wheel checks on NumPy 1.26 and 2.5, follow the
-[compatibility recipe](docs/compatibility.md). It also covers pileup memory,
-validated compartment caches and replicate comparisons.
+Choose a new directory for the first command. The prepared sources supply the local builds of cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0. Install them from these paths to get the required patches. The build flags use the activated environment's NumPy and pysam and keep its dependencies in place. `requirements.txt` adds `hicpeaks` for the `pyHICCUPS` loop caller and `adjustText` for plots.
 
-### 2. Install pip-only dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-`requirements.txt` contains `hicpeaks` (provides the `pyHICCUPS` CLI required for Loop calling) and `adjustText` (optional text-collision avoidance for plots).
-
-### 3. Install cfizz
-
-```bash
-pip install -e .
-```
-
-For BigWig support (7_x multi-omics figures), install the optional extras:
-
-```bash
-pip install -e ".[all]"
-```
+The compatibility guide covers offline source preparation, the Bioframe 0.8.0 patch for pandas 3, and CI checks on NumPy 1.26.4 and 2.5.5. [Compatibility guide](docs/compatibility.md)
 
 ### Verify the installation
 
@@ -112,17 +97,12 @@ pip install -e ".[all]"
 # cfizz itself
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-# core dependencies
-python -c "import cooler, cooltools; print('core deps ok')"
-
-# BigWig support (optional)
-python -c "import pyBigWig; print('bigwig ok')"
+python -c "import cooler, cooltools, pairtools, pyBigWig"
+python -m pip check
 
 # Loop calling (needed by 5_1)
-which pyHICCUPS && pyHICCUPS --version
+command -v pyHICCUPS && pyHICCUPS --version
 ```
-
-> When running directly from a source checkout, scripts under `examples/` add `src/` to `sys.path`, so an editable install is not strictly required. For regular use, `pip install -e .` is recommended.
 
 ## Quick start
 

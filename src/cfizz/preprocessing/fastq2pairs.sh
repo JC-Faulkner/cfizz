@@ -22,7 +22,7 @@
 # 输出布局:  <output-root>/<sample_id>/rawdata/<sample_id>/...
 #           <output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
 #
-# skip-if-exists 默认开启:每一步前若产物已存在则跳过;--no-skip 强制重跑。
+# 默认复用已有产物并重新生成不兼容的 pairs 文件。--no-skip 强制重跑。
 #
 
 set -euo pipefail
@@ -77,7 +77,7 @@ fastq2pairs.sh — FASTQ -> 高质量 pairs 的 6 步流水线(参数化版本)
 行为说明:
     1. 6 步流水线:fastp -> bwa-mem2+samtools view -> pairtools parse
                   -> pairtools sort -> pairtools dedup -> pairtools select+stats
-    2. skip-if-exists 默认开启:产物存在则跳过该步
+    2. 默认复用已有产物并重新生成不兼容的 pairs 文件
     3. 并发:用 --max-parallel 控制同时跑多少个样本(谨慎 >1)
     4. 每次运行会输出时间戳日志
 EOF
@@ -193,12 +193,18 @@ if [[ ! -f "${BWA_IDX_PATH}.amb" ]]; then
 fi
 
 # ==================== 根据技术类型设置 select condition ====================
+ADD_COLUMNS="mapq"
+SELECT_COLUMNS=(mapq1 mapq2)
+SELECT_TYPES=()
 case "$TECH_TYPE" in
     hic)
         SELECT_CONDITION="mapq1 >= 10 and mapq2 >= 10 and abs(pos2 - pos1) > 2000 and not (strand1 == '-' and strand2 == '+' and abs(pos2 - pos1) <= 2000) and chrom1 != '!' and chrom2 != '!'"
         ;;
     microc)
-        SELECT_CONDITION="mapq1 >= 20 and mapq2 >= 20 and abs(pos2 - pos1) > 500 and len1 >= 50 and len1 <= 600 and len2 >= 50 and len2 <= 600 and chrom1 != '!' and chrom2 != '!'"
+        ADD_COLUMNS="mapq,read_len"
+        SELECT_COLUMNS+=(read_len1 read_len2)
+        SELECT_TYPES=(-t read_len1 int -t read_len2 int)
+        SELECT_CONDITION="mapq1 >= 20 and mapq2 >= 20 and abs(pos2 - pos1) > 500 and 50 <= read_len1 <= 600 and 50 <= read_len2 <= 600 and chrom1 != '!' and chrom2 != '!'"
         ;;
     *)
         echo "错误: 未知 --tech-type: $TECH_TYPE(支持 hic / microc)" >&2
@@ -220,20 +226,103 @@ echo "=========================================="
 echo ""
 
 # ==================== skip 检查辅助 ====================
-# 根据 OVERWRITE/NO_SKIP 决定是否强制重跑
+# 强制重跑，或检查产物是否缺失、为空、早于任一输入。
 should_run() {
-    local outfile="$1"
-    if [[ "$OVERWRITE" -eq 1 ]]; then
+    local outfile="$1" input
+    shift
+    if [[ "$OVERWRITE" -eq 1 || ! -f "$outfile" || ! -s "$outfile" ]]; then
         return 0
     fi
-    if [[ -f "$outfile" ]]; then
+    for input in "$@"; do
+        if [[ "$input" -nt "$outfile" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 只读取表头。awk 提前退出时，gzip 可能收到 SIGPIPE。
+matches_pairs_columns() {
+    local path="$1" header column
+    shift
+    [[ -s "$path" ]] || return 1
+    header=$(
+        set +o pipefail
+        gzip -dc -- "$path" 2>/dev/null | awk '/^#columns:/ { print; exit } /^[^#]/ { exit }'
+    )
+    header=" ${header#*:} "
+    # 当前脚本只在 Micro-C 中写入读长列，以便切换技术类型时识别已有产物。
+    if [[ "$TECH_TYPE" == hic && ( "$header" == *" read_len1 "* || "$header" == *" read_len2 "* ) ]]; then
         return 1
     fi
-    return 0
+    for column in "$@"; do
+        [[ "$header" == *" $column "* ]] || return 1
+    done
+}
+
+dedup_outputs_are_current() {
+    local prefix="$1" partition pairs bam
+    [[ -s "$prefix.dedup.stats" && ! "$prefix.sorted.pairs.gz" -nt "$prefix.dedup.stats" ]] || return 1
+    for partition in nodups unmapped dups; do
+        pairs="$prefix.$partition.pairs.gz"
+        bam="$prefix.$partition.bam"
+        [[ ! "$prefix.sorted.pairs.gz" -nt "$pairs" && ! "$prefix.sorted.pairs.gz" -nt "$bam" ]] || return 1
+        matches_pairs_columns "$pairs" "${SELECT_COLUMNS[@]}" || return 1
+        samtools quickcheck "$bam" || return 1
+    done
+}
+
+dedup_and_split() {
+    local prefix="$1" staged="$2" partition fd inherited_fd pid
+    local -a split_fds=() split_pids=()
+    local failed=0
+    for partition in nodups unmapped dups; do
+        exec {fd}> >(
+            # 后启动的 split 不应持有其他分区的写端，否则对方收不到 EOF。
+            for inherited_fd in "${split_fds[@]}"; do
+                exec {inherited_fd}>&-
+            done
+            pairtools split --output-pairs "$staged.$partition.pairs.gz" --output-sam - \
+                | samtools view -b -o "$staged.$partition.bam" -
+        )
+        split_fds+=("$fd")
+        split_pids+=("$!")
+    done
+
+    if ! pairtools dedup \
+        -p "$NPROC" --max-mismatch 3 --mark-dups \
+        --output "/dev/fd/${split_fds[0]}" \
+        --output-unmapped "/dev/fd/${split_fds[1]}" \
+        --output-dups "/dev/fd/${split_fds[2]}" \
+        --output-stats "$staged.dedup.stats" "$prefix.sorted.pairs.gz"; then
+        failed=1
+    fi
+    for fd in "${split_fds[@]}"; do
+        exec {fd}>&-
+    done
+    for pid in "${split_pids[@]}"; do
+        if ! wait "$pid"; then
+            failed=1
+        fi
+    done
+    if (( failed )); then
+        echo "错误: pairtools dedup 或 split 未完成: $prefix" >&2
+        return 1
+    fi
+
+    # pairtools 可能不检查压缩进程的退出状态。
+    for partition in nodups unmapped dups; do
+        gzip -t -- "$staged.$partition.pairs.gz"
+        samtools quickcheck "$staged.$partition.bam"
+    done
+    for partition in nodups unmapped dups; do
+        mv -f -- "$staged.$partition.pairs.gz" "$staged.$partition.bam" "${prefix%/*}/"
+    done
+    mv -f -- "$staged.dedup.stats" "$prefix.dedup.stats"
 }
 
 # ==================== 单样本处理函数 ====================
-process_sample() {
+process_sample() (
     local SAMPLE_ID="$1"
 
     echo "=========================================="
@@ -241,33 +330,45 @@ process_sample() {
     echo "=========================================="
 
     # 检查 FASTQ 文件
-    if [[ ! -f "${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz" || \
-          ! -f "${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R2.fq.gz" ]]; then
-        echo "错误: 找不到 FASTQ 文件" >&2
-        echo "  期望: ${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz" >&2
-        echo "  期望: ${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R2.fq.gz" >&2
+    local raw_prefix="${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}"
+    local raw_r1="${raw_prefix}_R1.fq.gz" raw_r2="${raw_prefix}_R2.fq.gz"
+    if [[ ! -f "$raw_r1" || ! -s "$raw_r1" || ! -f "$raw_r2" || ! -s "$raw_r2" ]]; then
+        echo "错误: FASTQ 文件缺失或为空" >&2
+        echo "  期望: $raw_r1" >&2
+        echo "  期望: $raw_r2" >&2
         return 1
     fi
 
     # 创建输出目录
     local OUTPUT_DIR="${OUTPUT_ROOT}/${SAMPLE_ID}"
-    mkdir -p "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}"
-    mkdir -p "${OUTPUT_DIR}/pairtools"
+    local clean_dir="${OUTPUT_DIR}/rawdata/${SAMPLE_ID}"
+    local clean_r1="$clean_dir/${SAMPLE_ID}_R1.fq.gz" clean_r2="$clean_dir/${SAMPLE_ID}_R2.fq.gz"
+    mkdir -p "$clean_dir" "${OUTPUT_DIR}/pairtools"
+    local prefix="${OUTPUT_DIR}/pairtools/${SAMPLE_ID}"
+    local workdir staged
+    workdir=$(mktemp -d "${OUTPUT_DIR}/pairtools/.fastq2pairs.XXXXXXXX")
+    trap 'rm -rf -- "$workdir"' EXIT
+    staged="$workdir/$SAMPLE_ID"
 
     echo "[$(date +"%Y-%m-%d %H:%M:%S")] 开始处理样本: $SAMPLE_ID"
 
     # ---------- Step 1: 质量控制 (fastp) ----------
     echo "Step 1: 质量控制 (fastp)..."
-    if should_run "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz"; then
+    if should_run "$clean_r1" "$raw_r1" "$raw_r2" || should_run "$clean_r2" "$raw_r1" "$raw_r2"; then
         fastp \
             -g \
             --detect_adapter_for_pe \
             -w "${NPROC}" \
-            -i "${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz" \
-            -I "${DATA_DIR}/${SAMPLE_ID}/${SAMPLE_ID}_R2.fq.gz" \
-            -o "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz" \
-            -O "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}/${SAMPLE_ID}_R2.fq.gz" \
+            -i "$raw_r1" \
+            -I "$raw_r2" \
+            -o "${staged}_R1.fq.gz" \
+            -O "${staged}_R2.fq.gz" \
             "${FASTP_EXTRA[@]}"
+        if [[ ! -s "${staged}_R1.fq.gz" || ! -s "${staged}_R2.fq.gz" ]]; then
+            echo "错误: fastp 未生成非空的 FASTQ 文件: $SAMPLE_ID" >&2
+            return 1
+        fi
+        mv -f -- "${staged}_R1.fq.gz" "${staged}_R2.fq.gz" "$clean_dir/"
         echo "Step 1 完成"
     else
         echo "质量控制文件已存在,跳过"
@@ -276,14 +377,16 @@ process_sample() {
 
     # ---------- Step 2: BWA-MEM2 比对 ----------
     echo "Step 2: BWA-MEM2 比对..."
-    if should_run "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.bam"; then
+    if should_run "$prefix.bam" "$clean_r1" "$clean_r2" || ! samtools quickcheck "$prefix.bam"; then
         bwa-mem2 mem \
             -t "${NPROC}" \
             -SP \
             "${BWA_IDX_PATH}" \
-            "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}/${SAMPLE_ID}_R1.fq.gz" \
-            "${OUTPUT_DIR}/rawdata/${SAMPLE_ID}/${SAMPLE_ID}_R2.fq.gz" \
-            | samtools view -@ "${NPROC}" -bS > "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.bam"
+            "$clean_r1" \
+            "$clean_r2" \
+            | samtools view -@ "${NPROC}" -bS > "$staged.bam"
+        samtools quickcheck "$staged.bam"
+        mv -f -- "$staged.bam" "$prefix.bam"
         echo "Step 2 完成"
     else
         echo "BAM 文件已存在,跳过"
@@ -292,18 +395,21 @@ process_sample() {
 
     # ---------- Step 3: 转换为 pairs (pairtools parse) ----------
     echo "Step 3: 转换为 pairs 格式 (pairtools parse)..."
-    if should_run "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.pairs.gz"; then
+    if should_run "$prefix.pairs.gz" "$prefix.bam" "$SPCS_PATH" || [[ ! -s "$prefix.stats" ]] ||
+        ! matches_pairs_columns "$prefix.pairs.gz" sam1 sam2 "${SELECT_COLUMNS[@]}"; then
         pairtools parse \
-            -o "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.pairs.gz" \
+            -o "$staged.pairs.gz" \
             -c "${SPCS_PATH}" \
-            --drop-sam \
-            --drop-seq \
-            --output-stats "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.stats" \
+            --output-stats "$staged.stats" \
             --assembly "${ASSEMBLY}" \
             --no-flip \
-            --add-columns mapq \
+            --add-columns "$ADD_COLUMNS" \
             --walks-policy mask \
-            "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.bam"
+            "$prefix.bam"
+        gzip -t -- "$staged.pairs.gz"
+        matches_pairs_columns "$staged.pairs.gz" sam1 sam2 "${SELECT_COLUMNS[@]}"
+        mv -f -- "$staged.stats" "$prefix.stats"
+        mv -f -- "$staged.pairs.gz" "$prefix.pairs.gz"
         echo "Step 3 完成"
     else
         echo "pairs 文件已存在,跳过"
@@ -312,12 +418,16 @@ process_sample() {
 
     # ---------- Step 4: 排序 pairs (pairtools sort) ----------
     echo "Step 4: 排序 pairs 文件 (pairtools sort)..."
-    if should_run "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.sorted.pairs.gz"; then
+    if should_run "$prefix.sorted.pairs.gz" || [[ "$prefix.pairs.gz" -nt "$prefix.sorted.pairs.gz" ]] ||
+        ! matches_pairs_columns "$prefix.sorted.pairs.gz" sam1 sam2 "${SELECT_COLUMNS[@]}"; then
         pairtools sort \
             --memory "${MEM_SORT}" \
             --nproc "${NPROC}" \
-            -o "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.sorted.pairs.gz" \
-            "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.pairs.gz"
+            -o "$staged.sorted.pairs.gz" \
+            "$prefix.pairs.gz"
+        gzip -t -- "$staged.sorted.pairs.gz"
+        matches_pairs_columns "$staged.sorted.pairs.gz" sam1 sam2 "${SELECT_COLUMNS[@]}"
+        mv -f -- "$staged.sorted.pairs.gz" "$prefix.sorted.pairs.gz"
         echo "Step 4 完成"
     else
         echo "排序文件已存在,跳过"
@@ -326,28 +436,8 @@ process_sample() {
 
     # ---------- Step 5: 去重 (pairtools dedup) ----------
     echo "Step 5: 去重 (pairtools dedup)..."
-    if should_run "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.dedup.stats"; then
-        pairtools dedup \
-            -p "${NPROC}" \
-            --max-mismatch 3 \
-            --mark-dups \
-            --output \
-                >( pairtools split \
-                    --output-pairs "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.pairs.gz" \
-                    --output-sam "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.bam" \
-                 ) \
-            --output-unmapped \
-                >( pairtools split \
-                    --output-pairs "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.unmapped.pairs.gz" \
-                    --output-sam "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.unmapped.bam" \
-                 ) \
-            --output-dups \
-                >( pairtools split \
-                    --output-pairs "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.dups.pairs.gz" \
-                    --output-sam "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.dups.bam" \
-                 ) \
-            --output-stats "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.dedup.stats" \
-            "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.sorted.pairs.gz"
+    if should_run "$prefix.dedup.stats" || ! dedup_outputs_are_current "$prefix"; then
+        dedup_and_split "$prefix" "$staged"
         echo "Step 5 完成"
     else
         echo "去重文件已存在,跳过"
@@ -356,15 +446,21 @@ process_sample() {
 
     # ---------- Step 6: 选择高质量 pairs (pairtools select) ----------
     echo "Step 6: 选择高质量 pairs (pairtools select)..."
-    if should_run "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.UU.pairs.gz"; then
+    if should_run "$prefix.nodups.UU.pairs.gz" ||
+        [[ "$prefix.nodups.pairs.gz" -nt "$prefix.nodups.UU.pairs.gz" || ! -s "$prefix.select.stats" ]] ||
+        ! matches_pairs_columns "$prefix.nodups.UU.pairs.gz" "${SELECT_COLUMNS[@]}"; then
         pairtools select \
             "$SELECT_CONDITION" \
-            "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.pairs.gz" \
-            -o "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.UU.pairs.gz"
+            "${SELECT_TYPES[@]}" \
+            "$prefix.nodups.pairs.gz" \
+            -o "$staged.nodups.UU.pairs.gz"
+        gzip -t -- "$staged.nodups.UU.pairs.gz"
 
         pairtools stats \
-            "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.UU.pairs.gz" \
-            -o "${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.select.stats"
+            "$staged.nodups.UU.pairs.gz" \
+            -o "$staged.select.stats"
+        mv -f -- "$staged.select.stats" "$prefix.select.stats"
+        mv -f -- "$staged.nodups.UU.pairs.gz" "$prefix.nodups.UU.pairs.gz"
         echo "Step 6 完成"
     else
         echo "高质量 pairs 文件已存在,跳过"
@@ -376,7 +472,7 @@ process_sample() {
     echo "最终 pairs 文件: ${OUTPUT_DIR}/pairtools/${SAMPLE_ID}.nodups.UU.pairs.gz"
     echo "=========================================="
     echo ""
-}
+)
 
 # ==================== 并发控制 ====================
 wait_for_slot() {
@@ -392,18 +488,26 @@ wait_for_slot() {
 }
 
 # ==================== 主循环 ====================
+SAMPLE_PIDS=()
+FAILED=0
 for SAMPLE_ID in "${SAMPLES[@]}"; do
     if (( MAX_PARALLEL > 1 )); then
         wait_for_slot "$MAX_PARALLEL"
-        ( process_sample "$SAMPLE_ID" ) &
+        process_sample "$SAMPLE_ID" &
+        SAMPLE_PIDS+=("$!")
     else
         process_sample "$SAMPLE_ID"
     fi
 done
 
-# 等所有并行任务结束
-if (( MAX_PARALLEL > 1 )); then
-    wait
+# 等所有并行任务结束，并报告失败。
+for pid in "${SAMPLE_PIDS[@]}"; do
+    if ! wait "$pid"; then
+        FAILED=1
+    fi
+done
+if (( FAILED )); then
+    exit 1
 fi
 
 echo "所有样本处理完成!"

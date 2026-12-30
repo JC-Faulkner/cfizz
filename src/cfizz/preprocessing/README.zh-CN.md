@@ -48,9 +48,10 @@ bash src/cfizz/preprocessing/fastq2pairs.sh \
 ```text
 /out/sampleA/rawdata/sampleA/sampleA_R{1,2}.fq.gz      # fastp 清洗后
 /out/sampleA/pairtools/sampleA.bam                      # bwa-mem2 比对
-/out/sampleA/pairtools/sampleA.pairs.gz                 # pairtools parse
-/out/sampleA/pairtools/sampleA.sorted.pairs.gz          # pairtools sort
-/out/sampleA/pairtools/sampleA.nodups.pairs.gz          # pairtools dedup
+/out/sampleA/pairtools/sampleA.pairs.gz                 # 解析后的 pairs，含 SAM 列
+/out/sampleA/pairtools/sampleA.sorted.pairs.gz          # 排序后的 pairs，含 SAM 列
+/out/sampleA/pairtools/sampleA.{nodups,unmapped,dups}.pairs.gz  # 去重后的 pairs 分区
+/out/sampleA/pairtools/sampleA.{nodups,unmapped,dups}.bam       # 去重后的 BAM 分区
 /out/sampleA/pairtools/sampleA.nodups.UU.pairs.gz       # pairtools select（最终）
 /out/sampleA/pairtools/sampleA.{stats,dedup.stats,select.stats}  # 3 个统计文件
 ```
@@ -161,13 +162,15 @@ python3 src/cfizz/preprocessing/stats.py \
 6 步：
   1. fastp             QC + adapter 修剪
   2. bwa-mem2 + samtools view   FASTQ → BAM
-  3. pairtools parse   BAM → pairs.gz
+  3. pairtools parse   BAM → 含 SAM 列的 pairs.gz
   4. pairtools sort    按 (chrom1, chrom2, pos1, pos2) 排序
-  5. pairtools dedup   去重（nodups / unmapped / dups）
+  5. pairtools dedup 和 split   去重并输出 nodups / unmapped / dups 的 pairs 和 BAM 文件
   6. pairtools select  按 hic/microc 条件过滤 + pairtools stats
 ```
 
-默认开启 skip-if-exists：产物存在则跳过。并发由 `--max-parallel` 控制。每次运行输出带时间戳的日志。`set -euo pipefail` 保证任一步失败立即停止。
+解析时保留 SAM 记录中的读段序列和质量值，用于生成各分区 BAM。使用 `--tech-type microc` 时，pairtools 添加 `read_len1` 和 `read_len2`，要求两端读长均为 50–600 bp（包含边界）、MAPQ 均 ≥ 20、位置差大于 500 bp。
+
+任一端清洗后的 FASTQ 缺失、为空或比任一原始输入旧时，脚本会重新执行质控。清洗结果更新或 BAM 未通过 `samtools quickcheck` 时会重新比对。解析或排序结果缺少必需列时（例如使用 `--drop-sam` 生成的文件），会重建中间文件及下游 pairs、BAM 和统计结果。切换 `--tech-type` 时，也会从比对 BAM 重建这些产物。有效的空 BAM 分区可以复用。所有 split 任务成功后才进行筛选，并行样本的失败也会反映在退出状态中。并发数由 `--max-parallel` 控制。
 
 ### `pairs2mcool.sh` 内部流水线
 
@@ -180,6 +183,8 @@ python3 src/cfizz/preprocessing/stats.py \
 输入：<output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
 输出：<output-root>/<sample_id>/<sample_id>_<base-res>.mcool
 ```
+
+筛选后的 pairs 或染色体大小文件更新时，会重建两个矩阵文件。基础 `.cool` 文件更新时，会重建对应的 `.mcool`。指定数值分辨率列表时，如果最新的 `.mcool` 恰好包含所请求的层级和基础分辨率，且各层已有平衡权重，就会复用。使用 `B` 等 cooler 级数语法时，会重新运行 `zoomify`。所有分辨率完成平衡后才发布重建结果。
 
 ### `stats.py` 3 步得率表
 
@@ -197,19 +202,18 @@ python3 src/cfizz/preprocessing/stats.py \
 |---|---|---|
 | fastp | bioconda | Step 1.1 质控 |
 | bwa-mem2 | bioconda | Step 1.2 比对 |
-| samtools | bioconda | Step 1.2 SAM → BAM |
-| pairtools | bioconda | Step 1.3–1.6 |
+| samtools | bioconda | Step 1.2 和 1.5 SAM → BAM |
+| pairtools | 本地构建 1.2.0 | Step 1.3–1.6 |
 | pairix | bioconda | pairs 索引（可选） |
 | cooler | bioconda | Step 2.1–2.3 |
 | ucsc-fetchchromsizes | bioconda | 染色体大小文件下载（可选） |
 | Python ≥ 3.9 | - | Step 3 `stats.py` |
 
-> 主 `environment.yml` 已覆盖前 7 项。已有 `.mcool` 文件的可跳过本目录，仅使用 cfizz 核心环境。
+> 创建 Conda 环境后，按[安装指南](../../../README.zh-CN.md)补装本地 pairtools。已有 `.mcool` 文件的可跳过本目录，仅使用 cfizz 核心环境。
 
 ## 注意事项
 
 - **bwa-mem2 和 pairtools sort 都很吃内存**：除非内存充足，`--max-parallel` 保持 1。
-- **产物已存在会跳过**：用 `--overwrite` 或 `--no-skip` 强制重跑。
+- 更改过滤或比对设置后，可用 `--overwrite` 或 `--no-skip` 强制重跑。
 - **路径不要有空格**：目录名和文件名不要带空格；部分 CLI 对空格处理不友好。
 - **`--bwa-index` 是索引前缀**：`--bwa-index /ref/hg38.fa` 对应 `/ref/hg38.fa.{amb,ann,bwt,pac}` 等；不要把 `.amb` 后缀写进去。
-- **microc 需要更严的过滤**：`--tech-type microc` 时，建议在 `--fastp-extra` 中加 `--trim_poly_g`；pairtools select 条件会更严格。

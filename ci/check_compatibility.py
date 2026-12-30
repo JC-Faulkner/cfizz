@@ -52,13 +52,14 @@ def build(source, work):
         "setuptools", "wheel", "Cython", "packaging", "pysam")
     run(python, "-m", "pip", "wheel", "--no-build-isolation", "--no-deps",
         "--no-cache-dir", "--wheel-dir", wheels, *sorted(sources.iterdir()))
-    # Use the existing, checksum-checked Bioframe fix for pandas 3.
     run(python, "-m", "pip", "download", "--only-binary=:all:", "--no-deps",
-        "--dest", work, "bioframe==0.8.0")
+        "--dest", work, "bioframe==0.8.0", "hicpeaks==0.3.9")
     run(python, sources / "cooltools/compat/bioframe/patch_bioframe_wheel.py",
         work / "bioframe-0.8.0-py3-none-any.whl", cwd=wheels)
+    run(python, ROOT / "ci/patch_hicpeaks_wheel.py",
+        work / "hicpeaks-0.3.9-py3-none-any.whl", cwd=wheels)
     artifacts = sorted(wheels.glob("*.whl"))
-    if len(artifacts) != 5:
+    if len(artifacts) != 6:
         raise RuntimeError(f"Unexpected wheels: {artifacts}")
     return artifacts
 
@@ -73,13 +74,14 @@ def check(source, work, wheel_dir=None):
         run(python, "-c", """
 import pathlib, shutil, sys
 from importlib.metadata import version
-import cfizz, cooltools, numpy, pairtools, pyBigWig, pysam
+import cfizz, cooltools, hicpeaks.callers, numpy, pairtools, pyBigWig, pysam
 from cooltools.lib import _numutils
 from pairtools.lib import dedup_cython, parse_pysam, regions
 for m in (cfizz, cooltools, _numutils, pairtools, parse_pysam, dedup_cython, regions, pyBigWig, pysam):
     assert pathlib.Path(m.__file__).is_relative_to(sys.prefix), m.__file__
 assert numpy.__version__ == sys.argv[1]
 assert version("bioframe") == "0.8.0+cfizz.1"
+assert version("hicpeaks") == hicpeaks.__version__ == "0.3.9+cfizz.1"
 assert version("cooltools") == cooltools.__version__ == "0.8.0"
 assert version("pairtools") == pairtools.__version__ == "1.2.0"
 assert version("pyBigWig") == pyBigWig.__version__ == "0.4.0"

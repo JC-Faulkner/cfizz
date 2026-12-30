@@ -2,6 +2,7 @@
 TAD-related heatmap functions (45-degree rotated).
 """
 
+from cfizz.config import DEFAULT_FONT_FAMILY
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, Normalize
@@ -212,7 +213,8 @@ def plot_heatmap_with_tad_boundaries(
             windows=window_size,
             chrom=chrom,
             start=start,
-            end=end
+            end=end,
+            require_boundaries=True,
         )
         insulation_data_list.append(insulation_data)
     
@@ -275,7 +277,7 @@ def plot_heatmap_with_tad_boundaries(
         # 添加样本名称到左侧
         ax.text(0, 0.5, sample_names[i],
                 ha='right', va='center',
-                fontsize=5, fontname='Arial',
+                fontsize=5, fontname=DEFAULT_FONT_FAMILY,
                 rotation=90,
                 transform=ax.get_yaxis_transform())
         

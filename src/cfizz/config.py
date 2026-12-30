@@ -2,6 +2,11 @@
 Configuration settings for cfizz package.
 """
 
+from matplotlib.font_manager import fontManager
+
+DEFAULT_FONT_FAMILY = "Arial" if any(f.name == "Arial" for f in fontManager.ttflist) else "DejaVu Sans"
+DEFAULT_PLOT_STYLE = {"font.family": DEFAULT_FONT_FAMILY, "font.size": 5}
+
 # Default resolutions for Hi-C data (in bp)
 DEFAULT_RESOLUTIONS = [10000, 25000, 50000, 100000, 250000, 500000, 1000000]
 

@@ -1,42 +1,5 @@
 #!/usr/bin/env python3
-"""
-Hi-C 数据处理流程统计脚本(参数化版本)
-
-处理流程:
-  1. pairtools parse  - BAM -> pairs.gz (生成 .stats)
-  2. pairtools dedup  - 去重 (生成 .dedup.stats)
-  3. pairtools select - 质量过滤 (生成 .select.stats)
-
-该脚本是 script/a_1_z_processing_stats.py 的参数化版本:去除了
-/mnt/wsl/... 路径与 50_1/50_2 硬编码,改为 argparse flag 驱动。
-
-3 行汇总:parse / dedup / select,同时附原始总 pairs / 最终高质量 pairs / 总体得率汇总区。
-
-可选 flag(默认行为 = --ppt: 同时写 .txt + .tsv 文件,stdout Tab 分隔):
-    --output      指定时同时写 .txt + .tsv(.tsv 自动同名衍生)
-                 不传 --output 时只打印到 stdout,不写文件
-    --ppt / --no-ppt
-                 --ppt 启用 PPT 友好的 Tab 分隔输出到 stdout(默认)
-                 --no-ppt 切换为人类可读表格输出(stdout + 汇总区)
-
-用法示例:
-    # 默认(等价于 --ppt):指定 --output,写 .txt + .tsv,stdout 是 Tab 分隔
-    python3 cfizz/preprocessing/stats.py \
-        --pairtools-root /path/to/1_2_pairs_result \
-        --samples 50_1 50_2 \
-        --display-names 2118465_T 2118465_N \
-        --output /path/to/processing_statistics.txt
-
-    # 仅打印到 stdout,默认 --ppt 模式:Tab 分隔,直接可贴 PPT/Excel
-    python3 cfizz/preprocessing/stats.py \
-        --pairtools-root /path/to/1_2_pairs_result \
-        --samples sampleA sampleB
-
-    # 仅打印,人类可读格式(等同 --no-ppt,有汇总区)
-    python3 cfizz/preprocessing/stats.py \
-        --pairtools-root /path/to/1_2_pairs_result \
-        --samples 50_1 50_2 --no-ppt
-"""
+"""汇总每个样本在比对、去重和筛选后的接触对数量及保留率。"""
 
 import os
 import sys
@@ -50,15 +13,6 @@ def build_argparser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='stats.py',
         description='Hi-C 数据处理流程统计(parse / dedup / select 三步 + 汇总)',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            '必填:\n'
-            '  --pairtools-root + --samples\n'
-            '可选:\n'
-            '  --display-names (与 --samples 一一对应)\n'
-            '  --output        (指定时写 .txt + .tsv;不指定则只 print 到 stdout)\n'
-            '  --ppt / --no-ppt  (stdout 输出格式;默认 --ppt = Tab 分隔可贴 PPT)'
-        ),
     )
     parser.add_argument(
         '--pairtools-root', type=str, required=True,
@@ -74,7 +28,7 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         '--output', type=str, default=None,
-        help='输出 .txt 路径;不指定则只打印到 stdout,不写文件',
+        help='指定 .txt 路径时同时生成 .tsv，默认仅打印到 stdout',
     )
     parser.add_argument(
         '--ppt', action=argparse.BooleanOptionalAction, default=True,
@@ -190,7 +144,6 @@ def generate_sample_summary(
     """
     results: List[Dict] = []
 
-    parse_stats = stats.get('parse', {})
     dedup_stats = stats.get('dedup', {})
 
     # ----- Step 1: pairtools parse (BAM -> pairs.gz) -----

@@ -33,6 +33,7 @@ file lives elsewhere (e.g. after ``pip install``).
 
 from __future__ import annotations
 
+from cfizz.config import DEFAULT_FONT_FAMILY
 import gzip
 import os
 import warnings
@@ -1212,7 +1213,7 @@ import matplotlib.lines as mlines
 import math
 
 FONT_CONFIG = {
-    'family': 'Arial',
+    'family': DEFAULT_FONT_FAMILY,
     'weight': 'regular',
     'size': 5,
 }

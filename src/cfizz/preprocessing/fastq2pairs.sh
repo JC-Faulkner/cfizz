@@ -1,29 +1,5 @@
 #!/bin/bash
-#
-# fastq2pairs.sh — 将 FASTQ 处理成高质量 pairs 的 6 步流水线
-#
-# 流水线:fastp -> bwa-mem2+samtools view -> pairtools parse
-#         -> pairtools sort -> pairtools dedup -> pairtools select+stats
-#
-# 该脚本是 script/a_1_run_50_1_50_2.sh 的参数化版本:去除了 /mnt/wsl/...
-# 路径与 50_1/50_2 硬编码,改为 CLI flag 驱动。
-#
-# 用法示例:
-#   bash cfizz/preprocessing/fastq2pairs.sh \
-#       --samples sampleA sampleB \
-#       --data-dir /path/to/1_1_rawdata \
-#       --output-root /path/to/1_2_pairs_result \
-#       --bwa-index /path/to/hg38.fa \
-#       --chrom-sizes /path/to/hg38.chrom.exceptYMetc.sorted.sizes \
-#       --assembly hg38 --tech-type hic --nproc 16
-#
-# 输入文件约定:<data-dir>/<sample_id>/<sample_id>_R1.fq.gz
-#             <data-dir>/<sample_id>/<sample_id>_R2.fq.gz
-# 输出布局:  <output-root>/<sample_id>/rawdata/<sample_id>/...
-#           <output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
-#
-# 默认复用已有产物并重新生成不兼容的 pairs 文件。--no-skip 强制重跑。
-#
+# FASTQ → 分区 BAM、筛选后的 pairs 和统计表。
 
 set -euo pipefail
 
@@ -34,7 +10,6 @@ NPROC=8
 MEM_SORT="100G"
 FASTP_EXTRA=()
 OVERWRITE=0
-NO_SKIP=0
 MAX_PARALLEL=1
 
 SAMPLES=()
@@ -46,14 +21,14 @@ SPCS_PATH=""
 # ==================== usage ====================
 usage() {
     cat <<'EOF'
-fastq2pairs.sh — FASTQ -> 高质量 pairs 的 6 步流水线(参数化版本)
+fastq2pairs.sh — FASTQ -> 高质量 pairs 的 6 步流水线
 
 用法:
     bash cfizz/preprocessing/fastq2pairs.sh --samples <S1> [S2 ...] \
         --data-dir <DIR> --output-root <DIR> \
         --bwa-index <PREFIX> --chrom-sizes <FILE> \
         [--assembly hg38] [--tech-type hic|microc] \
-        [--nproc N] [--mem-sort 100G] [--fastp-extra "..."] \
+        [--nproc N] [--mem-sort 100G] [--fastp-extra=TOKEN ...] \
         [--max-parallel N] [--overwrite] [--no-skip]
 
 必填参数:
@@ -68,7 +43,7 @@ fastq2pairs.sh — FASTQ -> 高质量 pairs 的 6 步流水线(参数化版本)
     --tech-type       hic 或 microc(默认 hic)
     --nproc           CPU 线程数(默认 8)
     --mem-sort        pairtools sort 内存(默认 100G)
-    --fastp-extra     附加 fastp 参数(空格分隔的多 token 用引号包起来)
+    --fastp-extra     每个参数或值单独指定，如 --fastp-extra=--length_required --fastp-extra=50
     --max-parallel    同时处理的样本数(默认 1,bwa-mem2+sort 吃内存)
     --overwrite       已存在产物也覆盖
     --no-skip         同 --overwrite(语义别名)
@@ -78,8 +53,7 @@ fastq2pairs.sh — FASTQ -> 高质量 pairs 的 6 步流水线(参数化版本)
     1. 6 步流水线:fastp -> bwa-mem2+samtools view -> pairtools parse
                   -> pairtools sort -> pairtools dedup -> pairtools select+stats
     2. 默认复用已有产物并重新生成不兼容的 pairs 文件
-    3. 并发:用 --max-parallel 控制同时跑多少个样本(谨慎 >1)
-    4. 每次运行会输出时间戳日志
+    3. fastp 默认将 JSON 和 HTML 报告写入各样本的清洗目录
 EOF
 }
 
@@ -147,7 +121,7 @@ parse_args() {
             --max-parallel=*)
                 MAX_PARALLEL="${1#*=}"; shift ;;
             --overwrite|--no-skip)
-                OVERWRITE=1; NO_SKIP=1; shift ;;
+                OVERWRITE=1; shift ;;
             -h|--help)
                 usage; exit 0 ;;
             *)
@@ -163,6 +137,19 @@ parse_args "$@"
 # ==================== 必填校验 ====================
 if [[ ${#SAMPLES[@]} -eq 0 ]]; then
     echo "错误: 必须通过 --samples 指定至少一个样本" >&2
+    exit 1
+fi
+for sample in "${SAMPLES[@]}"; do
+    case "$sample" in
+        ''|.|..|*/*|*$'\n'*) echo "错误: 无效样本 ID: $sample" >&2; exit 1 ;;
+    esac
+done
+if [[ -n "$(printf '%s\n' "${SAMPLES[@]}" | LC_ALL=C sort | LC_ALL=C uniq -d)" ]]; then
+    echo "错误: 样本 ID 不能重复" >&2
+    exit 1
+fi
+if [[ ! "$NPROC" =~ ^[1-9][0-9]*$ || ! "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+    echo "错误: --nproc 和 --max-parallel 必须是正整数" >&2
     exit 1
 fi
 if [[ -z "$DATA_DIR" ]]; then
@@ -198,19 +185,32 @@ SELECT_COLUMNS=(mapq1 mapq2)
 SELECT_TYPES=()
 case "$TECH_TYPE" in
     hic)
-        SELECT_CONDITION="mapq1 >= 10 and mapq2 >= 10 and abs(pos2 - pos1) > 2000 and not (strand1 == '-' and strand2 == '+' and abs(pos2 - pos1) <= 2000) and chrom1 != '!' and chrom2 != '!'"
+        SELECT_CONDITION="mapq1 >= 10 and mapq2 >= 10 and chrom1 != '!' and chrom2 != '!' and (chrom1 != chrom2 or abs(pos2 - pos1) > 2000)"
         ;;
     microc)
         ADD_COLUMNS="mapq,read_len"
         SELECT_COLUMNS+=(read_len1 read_len2)
         SELECT_TYPES=(-t read_len1 int -t read_len2 int)
-        SELECT_CONDITION="mapq1 >= 20 and mapq2 >= 20 and abs(pos2 - pos1) > 500 and 50 <= read_len1 <= 600 and 50 <= read_len2 <= 600 and chrom1 != '!' and chrom2 != '!'"
+        SELECT_CONDITION="mapq1 >= 20 and mapq2 >= 20 and chrom1 != '!' and chrom2 != '!' and (chrom1 != chrom2 or abs(pos2 - pos1) > 500) and 50 <= read_len1 <= 600 and 50 <= read_len2 <= 600"
         ;;
     *)
         echo "错误: 未知 --tech-type: $TECH_TYPE(支持 hic / microc)" >&2
         exit 1
         ;;
 esac
+
+FASTP_JSON=1
+FASTP_HTML=1
+for arg in "${FASTP_EXTRA[@]}"; do
+    case "$arg" in
+        -j|--json|--json=*) FASTP_JSON=0 ;;
+        -h|--html|--html=*) FASTP_HTML=0 ;;
+    esac
+done
+if (( ${#SAMPLES[@]} > 1 && (! FASTP_JSON || ! FASTP_HTML) )); then
+    echo "错误: 自定义 fastp 报告路径时请每次指定一个样本，以免报告互相覆盖" >&2
+    exit 1
+fi
 
 # ==================== 横幅 ====================
 echo "=========================================="
@@ -248,7 +248,12 @@ matches_pairs_columns() {
     [[ -s "$path" ]] || return 1
     header=$(
         set +o pipefail
-        gzip -dc -- "$path" 2>/dev/null | awk '/^#columns:/ { print; exit } /^[^#]/ { exit }'
+        gzip -dc -- "$path" 2>/dev/null | awk -v assembly="$ASSEMBLY" '
+            $0 == "#shape: upper triangle" { upper=1 }
+            $0 == "#genome_assembly: " assembly { aligned=1 }
+            /^#columns:/ { if (upper && aligned) print; exit }
+            /^[^#]/ { exit }
+        '
     )
     header=" ${header#*:} "
     # 当前脚本只在 Micro-C 中写入读长列，以便切换技术类型时识别已有产物。
@@ -310,7 +315,6 @@ dedup_and_split() {
         return 1
     fi
 
-    # pairtools 可能不检查压缩进程的退出状态。
     for partition in nodups unmapped dups; do
         gzip -t -- "$staged.$partition.pairs.gz"
         samtools quickcheck "$staged.$partition.bam"
@@ -355,6 +359,9 @@ process_sample() (
     # ---------- Step 1: 质量控制 (fastp) ----------
     echo "Step 1: 质量控制 (fastp)..."
     if should_run "$clean_r1" "$raw_r1" "$raw_r2" || should_run "$clean_r2" "$raw_r1" "$raw_r2"; then
+        local -a reports=()
+        if (( FASTP_JSON )); then reports+=(--json "$workdir/fastp.json"); fi
+        if (( FASTP_HTML )); then reports+=(--html "$workdir/fastp.html"); fi
         fastp \
             -g \
             --detect_adapter_for_pe \
@@ -363,11 +370,14 @@ process_sample() (
             -I "$raw_r2" \
             -o "${staged}_R1.fq.gz" \
             -O "${staged}_R2.fq.gz" \
+            "${reports[@]}" \
             "${FASTP_EXTRA[@]}"
         if [[ ! -s "${staged}_R1.fq.gz" || ! -s "${staged}_R2.fq.gz" ]]; then
             echo "错误: fastp 未生成非空的 FASTQ 文件: $SAMPLE_ID" >&2
             return 1
         fi
+        if (( FASTP_JSON )); then mv -f -- "$workdir/fastp.json" "$clean_dir/"; fi
+        if (( FASTP_HTML )); then mv -f -- "$workdir/fastp.html" "$clean_dir/"; fi
         mv -f -- "${staged}_R1.fq.gz" "${staged}_R2.fq.gz" "$clean_dir/"
         echo "Step 1 完成"
     else
@@ -402,7 +412,7 @@ process_sample() (
             -c "${SPCS_PATH}" \
             --output-stats "$staged.stats" \
             --assembly "${ASSEMBLY}" \
-            --no-flip \
+            --flip \
             --add-columns "$ADD_COLUMNS" \
             --walks-policy mask \
             "$prefix.bam"
@@ -447,7 +457,7 @@ process_sample() (
     # ---------- Step 6: 选择高质量 pairs (pairtools select) ----------
     echo "Step 6: 选择高质量 pairs (pairtools select)..."
     if should_run "$prefix.nodups.UU.pairs.gz" ||
-        [[ "$prefix.nodups.pairs.gz" -nt "$prefix.nodups.UU.pairs.gz" || ! -s "$prefix.select.stats" ]] ||
+        [[ "$prefix.nodups.pairs.gz" -nt "$prefix.nodups.UU.pairs.gz" || "$prefix.nodups.UU.pairs.gz" -nt "$prefix.select.stats" || ! -s "$prefix.select.stats" ]] ||
         ! matches_pairs_columns "$prefix.nodups.UU.pairs.gz" "${SELECT_COLUMNS[@]}"; then
         pairtools select \
             "$SELECT_CONDITION" \

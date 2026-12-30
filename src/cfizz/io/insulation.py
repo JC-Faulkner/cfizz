@@ -23,6 +23,13 @@ warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 # Cooler-based insulation
 
+def _cooltools_threshold(threshold_method: str) -> str:
+    method = threshold_method.capitalize() if isinstance(threshold_method, str) else None
+    if method not in ('Otsu', 'Li'):
+        raise ValueError(f"threshold_method must be 'otsu' or 'li', got {threshold_method!r}")
+    return method
+
+
 def compute_insulation_from_cooler(
     cooler_path: str,
     resolution: int,
@@ -30,12 +37,10 @@ def compute_insulation_from_cooler(
     nproc: int = 1,
     chunksize: int = 50_000_000,
     ignore_diags: int = 2,
-    verbose: bool = False
+    verbose: bool = False,
+    threshold_method: str = 'li',
 ) -> pd.DataFrame:
-    """
-    Compute insulation scores from a cooler file using cooltools.
-    
-    This is the main function for computing insulation scores from mcool files.
+    """Compute insulation scores and call boundaries using cooltools.
     
     Parameters
     ----------
@@ -53,40 +58,29 @@ def compute_insulation_from_cooler(
         Number of diagonals to ignore
     verbose : bool
         Print progress information
+    threshold_method : str
+        Boundary strength thresholding method, 'li' or 'otsu'.
         
     Returns
     -------
     pd.DataFrame
-        Insulation scores DataFrame with columns:
-        - chrom, start, end, binsize
-        - insulation_{window} for each window size
-        - boundary_strength_{window} for each window size
-        - is_boundary_{window} for each window size
-        
-    Examples
-    --------
-    >>> df = compute_insulation_from_cooler(
-    ...     "sample.mcool",
-    ...     resolution=10000,
-    ...     windows=[50000, 100000, 500000],
-    ...     nproc=1
-    ... )
-    >>> df.head()
+        Genomic bins with log2_insulation_score_{window},
+        boundary_strength_{window} and is_boundary_{window} for each window.
     """
     from cooltools.api.insulation import insulation
     
+    threshold = _cooltools_threshold(threshold_method)
     clr = open_cooler(cooler_path, resolution)
     
-    insulation_table = insulation(
+    return insulation(
         clr,
         window_bp=sorted(windows),
         nproc=nproc,
         chunksize=chunksize,
         ignore_diags=ignore_diags,
-        verbose=verbose
+        threshold=threshold,
+        verbose=verbose,
     )
-    
-    return insulation_table
 
 
 def compute_insulation_and_save(
@@ -97,7 +91,8 @@ def compute_insulation_and_save(
     nproc: int = 1,
     chunksize: int = 50_000_000,
     ignore_diags: int = 2,
-    verbose: bool = False
+    verbose: bool = False,
+    threshold_method: str = 'li',
 ) -> pd.DataFrame:
     """
     Compute insulation scores and save to file.
@@ -120,6 +115,8 @@ def compute_insulation_and_save(
         Number of diagonals to ignore
     verbose : bool
         Print progress information
+    threshold_method : str
+        Boundary strength thresholding method, 'li' or 'otsu'.
         
     Returns
     -------
@@ -133,7 +130,8 @@ def compute_insulation_and_save(
         nproc=nproc,
         chunksize=chunksize,
         ignore_diags=ignore_diags,
-        verbose=verbose
+        verbose=verbose,
+        threshold_method=threshold_method,
     )
     
     output_path = Path(output_file)
@@ -348,7 +346,9 @@ def read_insulation_scores(
     windows: int,
     chrom: str = None,
     start: int = None,
-    end: int = None
+    end: int = None,
+    *,
+    require_boundaries: bool = False,
 ) -> pd.DataFrame:
     """
     Read Insulation Score data for a specific window size.
@@ -368,6 +368,9 @@ def read_insulation_scores(
         Start position to filter
     end : int, optional
         End position to filter
+    require_boundaries : bool, optional
+        Require boundary flags for the requested window. Otherwise, a file with
+        only insulation scores returns False for each boundary flag.
     
     Returns
     -------
@@ -384,27 +387,40 @@ def read_insulation_scores(
     ...     end=110_000_000
     ... )
     """
-    df = pd.read_csv(file_path, sep='\t')
-    
-    score_col = f'log2_insulation_score_{windows}'
-    boundary_col = f'is_boundary_{windows}'
-    
-    if score_col not in df.columns:
-        # Try alternative naming (without log2_)
-        alt_score_cols = [c for c in df.columns if str(windows) in c and 'insulation' in c.lower()]
-        alt_boundary_cols = [c for c in df.columns if str(windows) in c and 'boundary' in c.lower()]
-        if alt_score_cols:
-            score_col = alt_score_cols[0]
-        if alt_boundary_cols:
-            boundary_col = alt_boundary_cols[0]
-    
-    result = pd.DataFrame({
-        'chrom': df['chrom'],
-        'start': df['start'],
-        'end': df['end'],
-        'insulation_score': df[score_col] if score_col in df.columns else df.get(score_col.replace('log2_', ''), df.iloc[:, 3]),
-        'is_boundary': df.get(boundary_col, False) if boundary_col in df.columns else df.get(boundary_col.replace('is_', ''), False)
-    })
+    coordinates = {'chrom': str, 'start': 'int64', 'end': 'int64'}
+    df = pd.read_csv(file_path, sep='\t', dtype=coordinates)
+    missing = coordinates.keys() - df.columns
+    if missing:
+        missing_columns = ', '.join(sorted(missing))
+        raise ValueError(f"Insulation file {file_path} is missing columns {missing_columns}.")
+    if not isinstance(df.index, pd.RangeIndex):
+        raise ValueError(f"Insulation file {file_path} has rows with more fields than columns.")
+    if df['chrom'].isna().any() or not (df['start'].ge(0) & df['end'].gt(df['start'])).all():
+        raise ValueError(f"Insulation file {file_path} has invalid genomic bins.")
+
+    score_names = (
+        f'log2_insulation_score_{windows}',
+        f'insulation_score_{windows}',
+        f'insulation_{windows}',
+    )
+    boundary_names = (f'is_boundary_{windows}', f'boundary_{windows}')
+    score_col = next((column for column in score_names if column in df), None)
+    boundary_col = next((column for column in boundary_names if column in df), None)
+    if score_col is None:
+        raise ValueError(f"Insulation file {file_path} has no score column for window {windows} bp.")
+    if require_boundaries and boundary_col is None:
+        raise ValueError(f"Insulation file {file_path} has no boundary flags for window {windows} bp.")
+
+    result = df[list(coordinates)].copy()
+    result['insulation_score'] = pd.to_numeric(df[score_col])
+    result['is_boundary'] = False
+    if boundary_col is not None:
+        boundary_flags = df[boundary_col].astype('string').str.strip().str.lower().map({
+            'true': True, 'false': False, '1': True, '0': False,
+        })
+        if boundary_flags.isna().any():
+            raise ValueError(f"Insulation file {file_path} has invalid flags in {boundary_col}.")
+        result['is_boundary'] = boundary_flags.astype(bool)
     
     if chrom is not None:
         result = result[result['chrom'] == chrom]

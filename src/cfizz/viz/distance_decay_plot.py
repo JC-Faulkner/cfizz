@@ -3,11 +3,12 @@ Distance decay log-log 曲线图与 TSV 输出模块.
 """
 from __future__ import annotations
 
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_PLOT_STYLE
 import os
+import zlib
 import numpy as np
 import pandas as pd
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from typing import Dict, List, Tuple, Optional
 
@@ -37,7 +38,7 @@ def get_sample_color(sample: str, sample_colors: Optional[Dict[str, str]] = None
     优先级:
       1. ``sample_colors`` dict 中显式映射 (用户指定)
       2. ``DEFAULT_SAMPLE_COLORS`` dict (NC/HH/PGS)
-      3. 按样本名的哈希值选择颜色。需要跨进程保持一致时，请显式指定颜色。
+      3. 按样本名稳定选色。为避免不同样本同色，可显式指定颜色。
 
     Returns
     -------
@@ -48,10 +49,11 @@ def get_sample_color(sample: str, sample_colors: Optional[Dict[str, str]] = None
         return sample_colors[sample]
     if sample in DEFAULT_SAMPLE_COLORS:
         return DEFAULT_SAMPLE_COLORS[sample]
-    idx = hash(sample) % len(COLOR_PALETTE)
+    idx = zlib.crc32(sample.encode("utf-8")) % len(COLOR_PALETTE)
     return COLOR_PALETTE[idx]
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_distance_decay_curves(
     agg_dict: Dict[str, pd.DataFrame],
     output_path: str,

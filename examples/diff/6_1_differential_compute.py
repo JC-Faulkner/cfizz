@@ -155,7 +155,30 @@ def setup_logging(output_dir: Path, comparison: str):
     return logger
 
 
-def run_compartment_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
+def require_inputs(*paths: Path):
+    missing = [str(path) for path in paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"缺少输入文件: {', '.join(missing)}")
+
+
+def run_analysis(analyze, run_mode, plot_data, plot_prefix, **kwargs):
+    if run_mode == 'plot':
+        require_inputs(plot_data)
+    outputs = []
+    if run_mode in ('all', 'compute'):
+        outputs.append(plot_data)
+    if run_mode in ('all', 'plot'):
+        outputs.extend(Path(f"{plot_prefix}.{ext}") for ext in ('png', 'svg'))
+
+    before = {path: path.stat().st_mtime_ns for path in outputs if path.is_file()}
+    analyze(run_mode=run_mode, **kwargs)
+    for path in outputs:
+        if not path.is_file() or path.stat().st_mtime_ns == before.get(path):
+            raise RuntimeError(f"未生成预期的输出文件: {path}")
+
+
+def run_compartment_diff(treatment: str, control: str, comparison: str, output_dir: Path,
+                         logger: logging.Logger, run_mode: str = 'all'):
     """运行 Compartment 差异分析"""
     treatment_name = get_display_name(treatment)
     control_name = get_display_name(control)
@@ -167,23 +190,17 @@ def run_compartment_diff(treatment: str, control: str, comparison: str, output_d
     control_e1_path = get_compartment_path(control)
     treatment_e1_path = get_compartment_path(treatment)
 
-    logger.info(f"  对照组: {control_e1_path}")
-    logger.info(f"  处理组: {treatment_e1_path}")
-
-    if not control_e1_path.exists():
-        logger.error(f"  ❌ 对照组文件不存在: {control_e1_path}")
-        return False
-    if not treatment_e1_path.exists():
-        logger.error(f"  ❌ 处理组文件不存在: {treatment_e1_path}")
-        return False
+    if run_mode != 'plot':
+        require_inputs(control_e1_path, treatment_e1_path)
 
     compartment_output = output_dir / comparison / "compartment"
-    compartment_output.mkdir(parents=True, exist_ok=True)
-
-    analyze_compartment(
+    run_analysis(
+        analyze_compartment,
+        run_mode,
+        compartment_output / 'compartment_plot_data.tsv',
+        compartment_output / f'compartment_{comparison}_scatter',
         comparison=comparison,
         output_root=str(output_dir / comparison),
-        run_mode='all',
         control_e1_path=str(control_e1_path),
         treatment_e1_path=str(treatment_e1_path)
     )
@@ -192,7 +209,8 @@ def run_compartment_diff(treatment: str, control: str, comparison: str, output_d
     return True
 
 
-def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
+def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path,
+                 logger: logging.Logger, run_mode: str = 'all'):
     """运行 TAD 边界差异分析"""
     treatment_name = get_display_name(treatment)
     control_name = get_display_name(control)
@@ -201,6 +219,9 @@ def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path
     logger.info(f"2. TAD 边界差异分析: {treatment_name} vs {control_name}")
     logger.info(f"{'='*60}")
 
+    success = True
+    tad_output = output_dir / comparison / 'tad_boundary'
+    comparison_clean = comparison.replace('--', '_')
     for window_mult in WINDOW_MULTIPLES:
         actual_window = get_actual_window(window_mult)
         window_str = f"{window_mult}b"
@@ -210,33 +231,35 @@ def run_tad_diff(treatment: str, control: str, comparison: str, output_dir: Path
         control_boundaries_path = get_tad_boundaries_path(control, window_mult)
         treatment_boundaries_path = get_tad_boundaries_path(treatment, window_mult)
 
-        if not control_boundaries_path.exists():
-            logger.warning(f"    ❌ 对照组文件不存在: {control_boundaries_path}")
+        try:
+            if run_mode != 'plot':
+                require_inputs(control_boundaries_path, treatment_boundaries_path)
+            window_output = tad_output / window_str
+            run_analysis(
+                analyze_single_comparison_window,
+                run_mode,
+                window_output / 'tad_plot_data.tsv',
+                window_output / f'tad_{comparison_clean}_{window_str}_stacked_bar',
+                comparison=comparison,
+                window_mult=window_mult,
+                output_root=str(tad_output),
+                treatment_boundaries_path=str(treatment_boundaries_path),
+                control_boundaries_path=str(control_boundaries_path),
+                treatment_name=treatment_name,
+                control_name=control_name,
+            )
+        except Exception as exc:
+            logger.error(f"    ❌ 窗口 {window_str} 失败: {exc}")
+            success = False
             continue
-        if not treatment_boundaries_path.exists():
-            logger.warning(f"    ❌ 处理组文件不存在: {treatment_boundaries_path}")
-            continue
-
-        tad_output = output_dir / comparison / "tad_boundary"
-        tad_output.mkdir(parents=True, exist_ok=True)
-
-        analyze_single_comparison_window(
-            comparison=comparison,
-            window_mult=window_mult,
-            output_root=str(tad_output),
-            run_mode='all',
-            treatment_boundaries_path=str(treatment_boundaries_path),
-            control_boundaries_path=str(control_boundaries_path),
-            treatment_name=treatment_name,
-            control_name=control_name
-        )
 
         logger.info(f"    ✅ 窗口 {window_str} 完成")
 
-    return True
+    return success
 
 
-def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Path, logger: logging.Logger):
+def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Path,
+                  logger: logging.Logger, run_mode: str = 'all'):
     """运行 Loops 差异分析"""
     treatment_name = get_display_name(treatment)
     control_name = get_display_name(control)
@@ -248,23 +271,18 @@ def run_loop_diff(treatment: str, control: str, comparison: str, output_dir: Pat
     control_loop_path = get_loop_path(control)
     treatment_loop_path = get_loop_path(treatment)
 
-    logger.info(f"  对照组: {control_loop_path}")
-    logger.info(f"  处理组: {treatment_loop_path}")
-
-    if not control_loop_path.exists():
-        logger.error(f"  ❌ 对照组文件不存在: {control_loop_path}")
-        return False
-    if not treatment_loop_path.exists():
-        logger.error(f"  ❌ 处理组文件不存在: {treatment_loop_path}")
-        return False
+    if run_mode != 'plot':
+        require_inputs(control_loop_path, treatment_loop_path)
 
     loop_output = output_dir / comparison / "loops"
-    loop_output.mkdir(parents=True, exist_ok=True)
-
-    analyze_single_comparison_loops(
+    comparison_clean = comparison.replace('--', '_')
+    run_analysis(
+        analyze_single_comparison_loops,
+        run_mode,
+        loop_output / 'loops_plot_data.tsv',
+        loop_output / f'loops_{comparison_clean}_stacked_bar',
         comparison=comparison,
         output_root=str(output_dir / comparison),
-        run_mode='all',
         control_loops_path=str(control_loop_path),
         treatment_loops_path=str(treatment_loop_path)
     )
@@ -296,9 +314,8 @@ def main():
     print(f"比较组: {COMPARISONS}")
     print(f"{'='*70}")
 
+    success = True
     for treatment, control in COMPARISONS:
-        treatment_name = get_display_name(treatment)
-        control_name = get_display_name(control)
         comparison = f"{treatment}--{control}"  # 用 sample ID 拼,不受 SAMPLE_DISPLAY_NAMES 影响
 
         print(f"\n处理比较组: {comparison}")
@@ -309,31 +326,31 @@ def main():
         logger.info(f"开始差异分析: {comparison}")
         logger.info(f"=" * 60)
 
-        try:
-            run_compartment_diff(treatment, control, comparison, output_dir, logger)
-        except Exception as e:
-            logger.error(f"Compartment 差异分析失败: {e}")
-
-        try:
-            run_tad_diff(treatment, control, comparison, output_dir, logger)
-        except Exception as e:
-            logger.error(f"TAD 边界差异分析失败: {e}")
-
-        try:
-            run_loop_diff(treatment, control, comparison, output_dir, logger)
-        except Exception as e:
-            logger.error(f"Loops 差异分析失败: {e}")
+        comparison_success = True
+        for name, run_diff in (
+            ('Compartment', run_compartment_diff),
+            ('TAD', run_tad_diff),
+            ('Loops', run_loop_diff),
+        ):
+            try:
+                if not run_diff(treatment, control, comparison, output_dir, logger, args.run_mode):
+                    comparison_success = False
+            except Exception as exc:
+                logger.error(f"{name} 差异分析失败: {exc}")
+                comparison_success = False
+        success = success and comparison_success
 
         logger.info(f"\n{'='*60}")
-        logger.info(f"差异分析完成!")
+        logger.info("差异分析完成!" if comparison_success else "差异分析失败")
         logger.info(f"输出目录: {output_dir / comparison}")
         logger.info(f"{'='*60}")
 
     print(f"\n{'='*70}")
-    print(f"✅ 全部差异分析完成!")
+    print("✅ 全部差异分析完成!" if success else "❌ 部分差异分析失败")
     print(f"输出目录: {output_dir}")
     print(f"{'='*70}")
+    return 0 if success else 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

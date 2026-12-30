@@ -4,10 +4,13 @@ Colorbar utilities for integrated visualizations.
 Provides unified colorbar setup with horizontal/vertical orientation support.
 """
 
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_FONT_FAMILY, DEFAULT_PLOT_STYLE
 import matplotlib.pyplot as plt
 from typing import Optional
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def setup_colorbar(
     fig,
     sc,
@@ -55,8 +58,6 @@ def setup_colorbar(
     orientation : str, default 'vertical'
         Colorbar orientation: 'vertical' or 'horizontal'
     """
-    # Set Arial font globally for this function
-    plt.rcParams['font.family'] = 'Arial'
 
     # Create colorbar axes
     cax = fig.add_axes([
@@ -98,14 +99,14 @@ def setup_colorbar(
         cax.text(
             0, -0.2, label_text,
             ha='left', va='top', fontsize=label_fontsize,
-            fontname='Arial', rotation=0, transform=cax.transAxes
+            fontname=DEFAULT_FONT_FAMILY, rotation=0, transform=cax.transAxes
         )
     else:
         # Vertical: right of axis, rotated 90°
         cax.text(
             0.5, -0.1, label_text,
             ha='center', va='top', fontsize=label_fontsize,
-            fontname='Arial', rotation=90, transform=cax.transAxes
+            fontname=DEFAULT_FONT_FAMILY, rotation=90, transform=cax.transAxes
         )
 
     return cbar

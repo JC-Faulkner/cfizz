@@ -6,37 +6,29 @@
 
 <h1 align="center">cfizz</h1>
 
-> **本机版本 / Local build:** 已适配自建 **cooltools 0.8.0 / cooler 0.12.1**，
-> 保留本机 compartment QC、文件名与分析默认值。详见
-> [docs/compartment_0.8.0.md](docs/compartment_0.8.0.md) 与
-> [docs/compatibility.md](docs/compatibility.md)。
-> This checkout adds local cooltools 0.8.0 compatibility on top of upstream;
-> local defaults and sample-free output filenames are preserved.
-
 > **C**hromosome **F**low **I**ntegration with **Z**one-**T**erminal **V**isuali**z**ation
 
-English | [简体中文](https://github.com/JC-Faulkner/cfizz/blob/main/README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/myc_multi_omics_h1_hffc6.svg" width="800" alt="cfizz MYC multi-omics figure">
 </p>
 
 <p align="center">
-  <b>Case study (not the bundled demo)</b><br>
+  <b>Case study</b><br>
   H1-hESC vs HFFc6 at the <i>MYC</i> locus (chr8:127.2–128.2 Mb, 10 kb).<br>
-  3000 dpi PNG (12,992 × 23,149 px) + vector SVG (2.9 MB; heatmaps embedded at 2000 dpi).
   <a href="https://raw.githubusercontent.com/JC-Faulkner/cfizz/main/assets/figures/myc_multi_omics_h1_hffc6_3000dpi.png">View full-resolution PNG (7 MB)</a>
 </p>
 
-cfizz is a Python library for chromatin conformation capture data (Hi-C/Micro-C). It covers the full analysis path from FASTQ preprocessing (optional reference implementation in `src/cfizz/preprocessing/`) to publication-grade figures. It provides more than a dozen standard figure templates for 3D genome analysis, rapid detection of altered features, multi-omics integration, and a companion LLM-based plotting agent ([cfizz-agent](https://github.com/peiheng-jia/cfizz-agent)) for adjusting figures with natural language.
+cfizz is a Python library for analyzing and visualizing chromatin conformation capture data (Hi-C/Micro-C).
 
 ## Core features
 
-- **End-to-end workflow**: from FASTQ through fastp / bwa-mem2 / pairtools / cooler to `.mcool`, then Compartment, TAD and Loop analysis, altered-feature detection, and figure generation.
+- **Feature analysis**: compute Compartments, TADs and Loops from `.mcool` files, with optional [FASTQ preprocessing](#upstream-preprocessing).
 - **Visualization templates**: more than a dozen standard 3D-genome figure types (heatmaps, multi-sample comparisons, Compartment, TAD, Loop, Saddle, APA, TAD pileup, distance decay, multi-omics integration, etc.), with publication-grade typography, physical sizing (cm), and high-dpi output.
 - **Altered-feature detection**: match and classify Compartment, TAD boundary and Loop features to locate regions that change between samples.
 - **Multi-omics integration**: place Hi-C, ATAC, ChIP-Seq/CUT&Tag, RNA-Seq BigWig tracks and GTF/BED annotations in the same coordinate system to inspect signal associations around altered features.
-- **LLM-based plotting agent**: the companion `cfizz-agent` repository lowers the barrier to figure tuning through natural-language instructions.
+- **Natural-language figure editing** with the companion agent. [cfizz-agent](https://github.com/peiheng-jia/cfizz-agent)
 
 ## Table of contents
 
@@ -65,12 +57,12 @@ cfizz is a Python library for chromatin conformation capture data (Hi-C/Micro-C)
 
 ## Installation
 
-Use Micromamba or Conda on Linux for this checkout. The environment file sets up **Python 3.12**, **NumPy 2.5.5** and **pysam 0.23.3**. Have Git and C/C++ compilers available.
+Use Micromamba or Conda on Linux with Git and C/C++ compilers. The environment file sets up **Python 3.12**, **NumPy 2.5.5**, **pysam 0.23.3** and **cooler 0.12.1**.
 
 ### 1. Create a conda environment
 
 ```bash
-# Run from this checkout
+# Run from the repository root
 micromamba env create -f environment.yml
 micromamba activate cfizz
 ```
@@ -83,37 +75,37 @@ With Conda, run `conda env create -f environment.yml` and `conda activate cfizz`
 python ci/prepare_sources.py ../cfizz-sources
 python -m pip install --no-build-isolation --no-deps \
   ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
-python -m pip install -r requirements.txt
+python -m pip download --only-binary=:all: --no-deps --dest ../cfizz-sources hicpeaks==0.3.9
+python ci/patch_hicpeaks_wheel.py ../cfizz-sources/hicpeaks-0.3.9-py3-none-any.whl --output-dir ../cfizz-sources
+python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.1-py3-none-any.whl
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-Choose a new directory for the first command. The prepared sources supply the local builds of cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0. Install them from these paths to get the required patches. The build flags use the activated environment's NumPy and pysam and keep its dependencies in place. `requirements.txt` adds `hicpeaks` for the `pyHICCUPS` loop caller and `adjustText` for plots.
+Give the source preparation script a new output directory. It prepares patched builds of cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0. The builds use NumPy and pysam from the active environment. The HiCPeaks patch keeps loop calling compatible with statsmodels 0.15 and SciPy.
 
 The compatibility guide covers offline source preparation, the Bioframe 0.8.0 patch for pandas 3, and CI checks on NumPy 1.26.4 and 2.5.5. [Compatibility guide](docs/compatibility.md)
 
 ### Verify the installation
 
 ```bash
-# cfizz itself
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
 python -c "import cooler, cooltools, pairtools, pyBigWig"
 python -m pip check
 
 # Loop calling (needed by 5_1)
-command -v pyHICCUPS && pyHICCUPS --version
+command -v pyHICCUPS
 ```
 
 ## Quick start
 
-The shortest end-to-end example is `5_0` distance decay. It only reads the two demo `.mcool` files.
+Run the distance-decay example from the repository root. It reads the two bundled `.mcool` files.
 
 ```bash
-cd cfizz
 python examples/5_0_distance_decay_comparison.py
 ```
 
-It finishes in about 13 seconds on a 4-core machine and writes:
+The example writes these files.
 
 ```text
 demo/output/5_0_distance_decay_comparison/7_distance_decay/
@@ -130,20 +122,21 @@ demo/output/5_0_distance_decay_comparison/7_distance_decay/
 flowchart LR
     A["FASTQ"] -.->|optional upstream preprocessing| B["fastp + bwa-mem2<br/>pairtools + cooler"]
     B --> C[".mcool"]
+    C --> L["5_0 distance decay"]
     C --> D["5_1 feature computation<br/>Compartment / TAD / Loop"]
     D --> E["5_2 visualization"]
     D --> F["5_3 pileup analysis"]
     D --> G["6_1 altered-feature computation"]
     G --> H["6_2 altered-feature visualization"]
+    E --> H
     G --> I["6_3 altered-feature pileup"]
     C --> J["7_x multi-omics integration"]
-    D --> J
 ```
 
 Numbering convention:
 
 - **5_x**: primary analysis (feature computation, visualization, pileup analysis).
-- **6_x**: altered-feature analysis (computation, visualization, pileup). Code and file names still use `differential` / `diff`; the documentation uses "altered feature".
+- **6_x**: altered-feature analysis (computation, visualization, pileup). The scripts live in `examples/diff/`.
 - **7_x**: Zone-Terminal multi-omics integration.
 
 ## Examples
@@ -154,7 +147,7 @@ All commands below are run from the repository root. Demo data lives in `demo/da
 
 Compute P(s) distance-decay curves for two samples, fit the power-law exponent α, and compare the samples.
 
-The fit uses `P(s) = A × s^(−α)`. A decreasing curve has positive α and negative segment slopes. R² is measured in log space. The suffix `raw` denotes the unsmoothed curve. The `balance` flag selects the input signal. Regenerate earlier fit tables to correct the sign of α and the R² calculation.
+The fit uses `P(s) = A × s^(−α)`. A decreasing curve has positive α and negative segment slopes. R² is measured in log space. The suffix `raw` denotes the unsmoothed curve. The `balance` flag selects the input signal.
 
 - **Input**: `demo/data/hiPSC_{var,nor}_chr17.mcool`
 - **Key parameters**: 10 kb resolution, maximum distance 50 Mb, fit window 0.2–5 Mb, `balance=False`, 4 processes
@@ -176,7 +169,7 @@ Compute three feature classes from `.mcool` files:
 
 | Feature | Resolution | Method | Main outputs |
 |---|---|---|---|
-| Compartment | 100 kb | whole-chromosome eigendecomposition + GC phasing + QC | `eigenvector.*.100k.tsv`, `gc_cov.100k.tsv`, `compartment_qc.*.tsv` |
+| Compartment | 100 kb | whole-chromosome eigendecomposition + GC phasing + QC | `eigenvector.*.100k.tsv`, `eigenvalues.*.100k.tsv`, `gc_cov.100k.tsv`, `compartment_qc.*.100k.tsv`, `compartment_labels.*.100k.tsv`, `compartment_parameters.*.100k.json` |
 | TAD | 10 kb | insulation + Otsu threshold + 3 windows (50/100/500 kb) | `*.insulation.tsv`, `*.boundaries.tsv`, `*.tads.tsv` |
 | Loop | 10 kb | `pyHICCUPS` | `*.10k.loops.txt` (BEDPE coordinates + HiCCUPS statistics) |
 
@@ -188,21 +181,7 @@ export CFIZZ_FASTA=/path/to/hg38.fa
 python examples/5_1_primary_analysis_template.py
 ```
 
-Notes:
-
-- Local defaults are `view="chromosome"` and `eig_select="abs"`. Use `view="arm"` and a matching cytoBand file for chromosome arms. Set `CFIZZ_CYTOBAND` to override the bundled annotation. With `eig_select="positive"`, the eigenvalues, phasing metrics and labels follow the selected vector.
-- Loop calling requires `pyHICCUPS`.
-- Hi-C analysis is CPU-, memory- and disk-intensive; run it on a server or compute node. The example uses `NPROC=26`; adjust it for your machine.
-
-#### Starting from FASTQ (optional)
-
-If you only have FASTQ files, run the upstream preprocessing under `src/cfizz/preprocessing/` first:
-
-```text
-FASTQ → fastp → bwa-mem2 → pairtools → cooler → .mcool → 5_1
-```
-
-The scripts are `fastq2pairs.sh`, `pairs2mcool.sh` and `stats.py`; see [`src/cfizz/preprocessing/README.md`](https://github.com/JC-Faulkner/cfizz/blob/main/src/cfizz/preprocessing/README.md) for parameters and examples. If you already have `.mcool` files, skip this step.
+Compartment defaults to `view="chromosome"` and `eig_select="abs"`. Use `view="arm"` with the matching cytoBand annotation for chromosome arms. With `eig_select="positive"`, the eigenvalues, phasing metrics and labels follow the selected vector. [Compartment parameters and output naming](docs/compartment_0.8.0.md)
 
 ### 5_2 Primary analysis visualization
 
@@ -348,13 +327,11 @@ python examples/5_3_primary_analysis_pileup.py
 
 ### 6_1 Altered-feature computation
 
-Compare two samples across three feature classes using 5_1 outputs. The core idea is **proximity matching plus threshold classification**, not ortholog-style matching:
+Compare two samples across three feature classes using 5_1 outputs.
 
 - **Compartment**: merge on `chrom/start/end` → `Stable_A` / `Stable_B` / `A_to_B` / `B_to_A`
 - **TAD boundaries**: one-dimensional bidirectional KDTree pairing → `Stable_boundary` / `Boundary_shift` / `Unique_boundary`
 - **Loops**: pre-filter with HiCCUPS `q_product < 0.01`, then two-dimensional anchor KDTree matching → `Stable` / `Unique` (`Unique` means sample-specific, i.e. gain / lost)
-
-> Code and file names still use `differential` / `diff`; this documentation uses "altered feature".
 
 Output directory:
 
@@ -448,7 +425,7 @@ Compare 6_1 altered loops and boundaries across both samples:
 
 - **Loop APA**: the same `gain` or `lost` loops are piled up on both samples as O/E APA (median + linear)
 - **TAD pileup**: the same altered boundaries are piled up on both samples as O/E pileup (log2 + coolwarm), windows 5b/10b/50b
-- **Publication settings**: 4 cm per panel, 3000 dpi; APA uses median + linear, TAD uses log2 + coolwarm
+- **Publication settings**: 4 cm per panel, 3000 dpi
 
 ```text
 4_differential/hiPSC_var--hiPSC_nor/viz/
@@ -528,23 +505,15 @@ python examples/integrated/7_3_multi_gene.py
 
 ## Case study
 
-The figure at the top of this README is generated from real data to show cfizz on a complete dataset. It is **not** an output of the bundled demo.
-
 - **Data**: H1-hESC vs HFFc6 (4DN)
 - **Locus**: chr8:127,235,000–128,243,000 (*MYC* region, 10 kb)
 - **Content**: half-triangle Hi-C for both samples, TAD boundaries, loop arcs, GTF for 7 genes, H1ESC enhancer BED, and 5 assay classes × 2 samples (CTCF / ATAC / H3K27ac / H3K4me3 / RNA)
 - **Output**: 3000 dpi PNG (12,992 × 23,149 px, 7.0 MB) + vector SVG (2.9 MB; heatmaps embedded at 2000 dpi); layout parameter `width_cm=8`, adjustable
 - **Hi-C accessions**: H1-hESC `4DNFI82R42AD`, HFFc6 `4DNFIAVXXO55`
-- **Notes**: generated by the production script used for the accompanying manuscript; the full data manifest and reproduction instructions will be added at submission
-
-The bundled demo uses a small chr17 dataset (15 MB, shallow coverage, weak changes) to let users run the pipeline quickly, not to demonstrate biological contrast. The README keeps the two layers separate:
-
-- **Examples**: based entirely on the demo data and directly reproducible.
-- **Case study**: based on real data, showing the tool on a complete dataset.
 
 ## Demo data
 
-`demo/data/` contains about 15 MB:
+The bundled demo uses about 15 MB of shallow chr17 data to run the examples quickly.
 
 ```text
 demo/data/
@@ -557,15 +526,9 @@ demo/data/
 └── hg38.cytoBand.ideo.txt.gz    # compartment arm view
 ```
 
-The demo is intended to:
-
-- run all examples quickly on a workstation or CI;
-- provide shallow coverage and weak changes, not a benchmark for sensitivity or biological conclusions;
-- point users to the case study for real-data results.
-
 ## Demo outputs and full run order
 
-The repository includes the inputs in `demo/data/` and the README figures in `assets/figures/`. Run the steps below to generate local tables, matrices and plots in `demo/output/`. Git ignores this directory.
+The run writes tables, matrices and plots to `demo/output/`. Git ignores this directory.
 
 ```text
 demo/output/
@@ -600,7 +563,7 @@ python examples/5_3_primary_analysis_pileup.py
 # 5. Altered-feature computation
 python examples/diff/6_1_differential_compute.py
 
-# 6. Altered-feature visualization
+# 6. Altered-feature visualization (uses the 5_2 O/E matrix)
 python examples/diff/6_2_differential_visualization.py
 
 # 7. Altered-feature pileup
@@ -613,14 +576,6 @@ python examples/integrated/7_1_multi_omics_integrated.py
 python examples/integrated/7_2_log2_tracks.py
 python examples/integrated/7_3_multi_gene.py
 ```
-
-Dependencies:
-
-- `5_1` is required by `5_2`, `5_3` and `6_1`; `6_2` / `6_3` depend on `6_1`.
-- `6_2` also needs the 5_2 O/E matrix; the demo only contains chr17.
-- `5_1` recommends a FASTA for Compartment; Loop calling needs `pyHICCUPS`.
-- `7_x` refers to `7_1` / `7_2` / `7_3` in this repository; they only read demo data and do not depend on 5_1 outputs.
-- `7_2` / `7_3` write to `demo/output/7_2_log2_tracks/` and `demo/output/7_3_multi_gene/` after running.
 
 ## API overview
 
@@ -643,7 +598,7 @@ Dependencies:
 | `cfizz.utils` | Coordinate and interval utilities | `calc_symmetric_range`, `calc_smart_union_range`, `calc_anchor_range`, `make_loop_region_id` |
 | `cfizz.preprocessing` | Optional upstream preprocessing | `fastq2pairs.sh`, `pairs2mcool.sh`, `stats.py` |
 
-See the function docstrings for the full parameter list and defaults. The README keeps only common parameters so it stays aligned with the code.
+See the function docstrings for the full parameter lists and defaults.
 
 ## Input data and reference files
 
@@ -664,15 +619,7 @@ Environment variables:
 
 ## Upstream preprocessing
 
-`src/cfizz/preprocessing/` provides three parameterized scripts for going from FASTQ to a balanced `.mcool`:
-
-| Script | Input | Output |
-|---|---|---|
-| `fastq2pairs.sh` | R1/R2 FASTQ | `*.nodups.UU.pairs.gz` |
-| `pairs2mcool.sh` | filtered pairs | multi-resolution `.mcool` |
-| `stats.py` | pairtools stats | processing-yield table |
-
-These scripts are thin wrappers around fastp / bwa-mem2 / pairtools / cooler, not a required workflow. Users who already have `.mcool` files can skip them. See [`src/cfizz/preprocessing/README.md`](https://github.com/JC-Faulkner/cfizz/blob/main/src/cfizz/preprocessing/README.md) for parameters and examples.
+Use the preprocessing scripts to generate a balanced, multi-resolution `.mcool` from paired FASTQ files and report processing yield. [Preprocessing commands and parameters](src/cfizz/preprocessing/README.md)
 
 ## Project structure
 
@@ -712,8 +659,7 @@ cfizz/
 ├── README.zh-CN.md                 # Simplified Chinese version
 ├── CONTRIBUTING.md
 ├── CONTRIBUTING.zh-CN.md
-├── LICENSE
-└── LICENSE-MITNC
+└── LICENSE
 ```
 
 ## FAQ
@@ -724,15 +670,7 @@ Set `CFIZZ_FASTA` to an hg38 FASTA for the example. When calling `process_compar
 
 **The Loop step in 5_1 fails.**
 
-Loop calling depends on `pyHICCUPS`. Run `pip install hicpeaks` and confirm that `which pyHICCUPS` prints a path. If you only need Compartment and TAD, comment out the Loop step.
-
-**Compartment is not split by chromosome arm.**
-
-Arm view needs cytoBandIdeo. Source checkouts and editable installs try `demo/data/hg38.cytoBand.ideo.txt.gz`; regular installs should set `CFIZZ_CYTOBAND`, otherwise cfizz falls back to whole-chromosome view.
-
-**The demo figures show weak changes.**
-
-This is intentional: the demo contains only chr17, 15 MB, with shallow coverage. It is designed for quick reproduction, not biological conclusions. See the [case study](#case-study) for real-data results.
+Check that `command -v pyHICCUPS` finds the caller in the active environment. Install the dependencies from [Installation](#installation) if it is missing. If you only need Compartment and TAD, omit the Loop step from the example.
 
 **How do I produce 3000 dpi publication figures?**
 
@@ -744,13 +682,6 @@ Reduce `NPROC` from 26 to 4–8. Larger datasets and finer resolutions require m
 
 ## Citation, contributing and license
 
-- **Citation**: the accompanying manuscript is in preparation. For now, cite the repository: `https://github.com/Cuixiaojian21/cfizz`. The full accession list for the case study will be added at submission.
-- **Contributing**: see [`CONTRIBUTING.md`](https://github.com/JC-Faulkner/cfizz/blob/main/CONTRIBUTING.md) for the development environment, code style, example conventions and PR workflow.
-- [Licensing for this fork](#licensing)
-
-## Licensing
-
-[Upstream cfizz](https://github.com/Cuixiaojian21/cfizz) code and documentation
-remain under the [MIT license](LICENSE). Junfan Chen's original additions to
-this fork since the licensing update are covered by [MITNC-1.0](LICENSE-MITNC).
-Earlier MIT releases remain available under their original terms.
+- Cite [upstream cfizz](https://github.com/Cuixiaojian21/cfizz) and identify the commit of [this fork](https://github.com/JC-Faulkner/cfizz).
+- Find the development environment, code style, example conventions and PR workflow in the contributing guide. [CONTRIBUTING.md](CONTRIBUTING.md)
+- Upstream code retains its [MIT license](LICENSE). Junfan Chen’s additions and modifications use [MITNC-1.0](LICENSE-MITNC). Prior releases retain their original terms.

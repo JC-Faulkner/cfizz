@@ -451,8 +451,6 @@ def process_loops(
 
 from pathlib import Path
 from scipy.spatial import cKDTree
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import logging
 
@@ -538,17 +536,15 @@ def find_matching_loops(
     loops1 = loops1.copy()
     loops2 = loops2.copy()
     
-    loops1['bin1'] = (loops1['start1'] // 10000).astype(int)
-    loops1['bin2'] = (loops1['start2'] // 10000).astype(int)
-    loops2['bin1'] = (loops2['start1'] // 10000).astype(int)
-    loops2['bin2'] = (loops2['start2'] // 10000).astype(int)
-    
-    for df in [loops1, loops2]:
+    for df in (loops1, loops2):
+        df['bin1'] = (df['start1'] // 10000).astype(int)
+        df['bin2'] = (df['start2'] // 10000).astype(int)
         swap_mask = df['bin1'] > df['bin2']
         df.loc[swap_mask, ['bin1', 'bin2']] = df.loc[swap_mask, ['bin2', 'bin1']].values
-    
-    loops1['loop_key'] = loops1['chrom1'] + '_' + loops1['bin1'].astype(str) + '_' + loops1['bin2'].astype(str)
-    loops2['loop_key'] = loops2['chrom1'] + '_' + loops2['bin1'].astype(str) + '_' + loops2['bin2'].astype(str)
+        df['loop_key'] = (
+            df['chrom1'].astype('string') + '_' +
+            df['bin1'].astype('string') + '_' + df['bin2'].astype('string')
+        )
     
     loops1['min_distance'] = float('inf')
     loops1['matched_idx2'] = None
@@ -823,18 +819,6 @@ def analyze_single_comparison_loops(
 
             def _lookup_partner(view_df, partner_df):
                 """根据 matched_idx2 查 partner_df 的 loop_key/bin1/bin2"""
-                # partner_df 是 load_loops_data 读出的, 缺少 bin1/bin2/loop_key 列, 现算
-                if 'loop_key' not in partner_df.columns:
-                    partner_df = partner_df.copy()
-                    partner_df['bin1'] = (partner_df['start1'] // 10000).astype(int)
-                    partner_df['bin2'] = (partner_df['start2'] // 10000).astype(int)
-                    swap_mask = partner_df['bin1'] > partner_df['bin2']
-                    partner_df.loc[swap_mask, ['bin1', 'bin2']] = (
-                        partner_df.loc[swap_mask, ['bin2', 'bin1']].values)
-                    partner_df['loop_key'] = (
-                        partner_df['chrom1'] + '_' +
-                        partner_df['bin1'].astype(str) + '_' +
-                        partner_df['bin2'].astype(str))
                 idx_series = view_df['matched_idx2']
                 out = pd.DataFrame({
                     'partner_key': idx_series.map(
@@ -846,13 +830,13 @@ def analyze_single_comparison_loops(
                 }, index=view_df.index)
                 return out
 
-            nor_partner = _lookup_partner(nor_view, loops_treatment)
+            nor_partner = _lookup_partner(nor_view, match_nor['loops2_df'])
             nor_pairing_out = pd.concat([
                 nor_view[['loop_key', 'bin1', 'bin2', 'min_distance', 'is_stable']],
                 nor_partner,
             ], axis=1).rename(columns={'min_distance': 'distance_bins'})[pairing_cols]
 
-            var_partner = _lookup_partner(var_view, loops_control)
+            var_partner = _lookup_partner(var_view, match_var['loops2_df'])
             var_pairing_out = pd.concat([
                 var_view[['loop_key', 'bin1', 'bin2', 'min_distance', 'is_stable']],
                 var_partner,

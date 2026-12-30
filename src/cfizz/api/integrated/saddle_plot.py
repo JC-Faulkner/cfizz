@@ -5,6 +5,8 @@ This module provides functions for generating saddle plots from Hi-C data,
 useful for visualizing chromatin compartment (A/B) interaction patterns.
 """
 
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_FONT_FAMILY, DEFAULT_PLOT_STYLE
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec
@@ -84,6 +86,7 @@ def calculate_saddle_strength(interaction_sum: np.ndarray, interaction_count: np
     return ratios
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_saddle(
     track: pd.DataFrame,
     saddledata: np.ndarray,
@@ -184,8 +187,6 @@ def plot_saddle(
         )
 
     grid = {}
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     if fig is None:
         fig_kws_default = dict(figsize=(5 * 1 / 2.54, 5 * 1 / 2.54))
@@ -469,7 +470,7 @@ def plot_easy_saddle(
     ax_margin_y.barh(x, width=x, height=1/n, align='edge', color='gray', alpha=0.6)
     ax_margin_y.set_xlim(1, 0)
     ax_margin_y.set_ylim(1, 0)
-    ax_margin_y.text(0.5, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black',rotation=90)
+    ax_margin_y.text(0.5, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname=DEFAULT_FONT_FAMILY, color='black',rotation=90)
     _, _, _, _ = setup_axes(ax_margin_y)
     
     ax_margin_x = fig.add_axes([
@@ -481,7 +482,7 @@ def plot_easy_saddle(
     ax_margin_x.bar(x, height=x, width=1/len(x), align='edge', color='gray', alpha=0.6)
     ax_margin_x.set_xlim(0, 1)
     ax_margin_x.set_ylim(0, 1)
-    ax_margin_x.text(0.8, 0.5, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black')
+    ax_margin_x.text(0.8, 0.5, 'EV1 rank', ha='center', va='center', fontsize=5, fontname=DEFAULT_FONT_FAMILY, color='black')
     _, _, _, _ = setup_axes(ax_margin_x)
     
     setup_diff_colorbar(
@@ -652,7 +653,7 @@ def plot_multi_saddle(
                 ax_margin_y.barh(x, width=x, height=1/len(x), align='edge', color='gray', alpha=0.6)
                 ax_margin_y.set_xlim(1, 0)
                 ax_margin_y.set_ylim(1, 0)
-                ax_margin_y.text(0.2, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black', rotation=90)
+                ax_margin_y.text(0.2, 0.8, 'EV1 rank', ha='center', va='center', fontsize=5, fontname=DEFAULT_FONT_FAMILY, color='black', rotation=90)
                 setup_axes(ax_margin_y)
                 
                 ax_margin_x = fig.add_axes([
@@ -664,7 +665,7 @@ def plot_multi_saddle(
                 ax_margin_x.bar(x, height=x, width=1/len(x), align='edge', color='gray', alpha=0.6)
                 ax_margin_x.set_xlim(0, 1)
                 ax_margin_x.set_ylim(0, 1)
-                ax_margin_x.text(0.8, 0.2, 'EV1 rank', ha='center', va='center', fontsize=5, fontname='Arial', color='black')
+                ax_margin_x.text(0.8, 0.2, 'EV1 rank', ha='center', va='center', fontsize=5, fontname=DEFAULT_FONT_FAMILY, color='black')
                 setup_axes(ax_margin_x)
     
     if last_sc is not None:
@@ -722,14 +723,25 @@ def generate_multi_saddle(
         nproc: 每个进程使用的CPU核心数，默认8
     
     Returns:
-        Dict[str, Any]: 处理结果字典
+        Dict[str, Any]: 处理结果字典。输入无效或任一样本计算失败时返回错误，且不绘图。
     """
     from concurrent.futures import ProcessPoolExecutor
     
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    
-    output_prefix = output_dir / "multi_saddle_plot"
+    output_prefix = str(output_dir / "multi_saddle_plot")
+    n_cool = len(cool_files)
+    n_eigenvectors = len(eigenvector_files)
+    n_names = len(sample_names)
+    if n_cool == 0 or n_cool != n_eigenvectors or n_cool != n_names:
+        return {
+            'status': 'error',
+            'error': (
+                "Input lists must have the same nonzero length "
+                f"(cool_files={n_cool}, eigenvector_files={n_eigenvectors}, sample_names={n_names})"
+            ),
+            'output_prefix': output_prefix,
+            'results': [],
+        }
     
     args = [(cool_file, eigenvector_file, sample_name, idx, cache_dir, n_bins, contact_type, nproc) 
             for idx, (cool_file, eigenvector_file, sample_name) in enumerate(zip(cool_files, eigenvector_files, sample_names))]
@@ -738,10 +750,22 @@ def generate_multi_saddle(
         results = list(executor.map(process_saddle_sample, args))
     
     results.sort(key=lambda x: x['idx'])
-    
+    failures = [
+        f"{result['sample_name']} ({result['error']})"
+        for result in results if result['status'] == 'error'
+    ]
+    if failures:
+        return {
+            'status': 'error',
+            'error': "Saddle computation failed for " + ", ".join(failures),
+            'output_prefix': output_prefix,
+            'results': results,
+        }
+
+    output_dir.mkdir(parents=True, exist_ok=True)
     plot_multi_saddle(
         results=results,
-        output_prefix=str(output_prefix),
+        output_prefix=output_prefix,
         vmin=vmin,
         vmax=vmax,
         heatmap_size=heatmap_size,
@@ -751,7 +775,7 @@ def generate_multi_saddle(
     
     return {
         'status': 'success',
-        'output_prefix': str(output_prefix),
+        'output_prefix': output_prefix,
         'results': results
     }
 

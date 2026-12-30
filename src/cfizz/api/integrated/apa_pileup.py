@@ -1,6 +1,8 @@
 """
 APA (Aggregate Peak Analysis) end-to-end visualization module.
 """
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_PLOT_STYLE
 import os
 import numpy as np
 import pandas as pd
@@ -598,28 +600,26 @@ def plot_multi_apa_heatmap(
 # O/E APA uses cooltools snippets without the raw APA percentile filter.
 
 def _read_loops_for_cooltools_pileup(loops_path: str) -> pd.DataFrame:
-    """
-    读 loops 并转成 cooltools.pileup 期望的 BEDPE 格式 features_df.
-
-    cooltools.pileup 接受列:
-        - bed:    chrom, start, end
-        - bedpe:  chrom1, start1, end1, chrom2, start2, end2
-    Loops 天然是 bedpe (两 anchor), 所以走 bedpe 路径.
-
-    Returns
-    -------
-    features_df : pd.DataFrame
-        列: chrom1, start1, end1, chrom2, start2, end2
-    """
+    """Read BEDPE loops with cis anchor midpoints in genomic order."""
     loops_data = read_loops(loops_path)
-    required = ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2']
+    left = ['chrom1', 'start1', 'end1']
+    right = ['chrom2', 'start2', 'end2']
+    required = left + right
     missing = [c for c in required if c not in loops_data.columns]
     if missing:
         raise ValueError(
             f"loops 文件 {loops_path!r} 缺少 cooltools 期望的 BEDPE 列: {missing}. "
             f"实际列: {list(loops_data.columns)}"
         )
-    return loops_data[required].copy()
+    features = loops_data[required].copy()
+    reversed_cis = (features['chrom1'] == features['chrom2']) & (
+        features['start1'] + features['end1'] > features['start2'] + features['end2']
+    )
+    for first_col, second_col in zip(left, right):
+        first, second = features[first_col], features[second_col]
+        features[first_col] = first.mask(reversed_cis, second)
+        features[second_col] = second.mask(reversed_cis, first)
+    return features
 
 
 def compute_apa_oe_pileup_single(
@@ -765,6 +765,7 @@ def compute_apa_oe_pileup_single(
     return output_path
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def compute_apa_oe_pileup_multi(
     mcool_paths: List[str],
     loops_paths: List[str],
@@ -866,8 +867,6 @@ def compute_apa_oe_pileup_multi(
     n_cols = min(8, n_samples)
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     from cfizz.viz.heatmap import setup_axes, setup_colorbar
     sc = None

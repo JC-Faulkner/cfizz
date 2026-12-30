@@ -21,15 +21,11 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import argparse
 import logging
-import warnings
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
-import numpy as np
 import pandas as pd
-
-warnings.filterwarnings('ignore')
 
 from cfizz.utils.range_utils import (
     calc_smart_union_range,
@@ -70,8 +66,6 @@ COMPARISON = "hiPSC_var--hiPSC_nor"  # 默认比较组(双横线)
 
 # 5_2 已存的 O/E 矩阵(不重算)
 VIZ_5_2_ROOT = os.path.join(OUTPUT_DIR, "2_visualization/compartment")
-
-VIZ_ROOT = f"{DIFF_ROOT}/{COMPARISON}/viz"
 
 ALLOWED_CHROMS = ['chr17']
 
@@ -121,10 +115,6 @@ def read_compartment_diff_regions(
     路径用 comparison 拼(=`hiPSC_var--hiPSC_nor`),不是 `{t}_{c}` 下划线格式。
     """
     diff_file = Path(diff_root) / comparison / 'compartment' / f'compartment_{comparison}_diff.tsv'
-    if not diff_file.exists():
-        logger.warning(f"compartment diff 文件不存在: {diff_file}")
-        return pd.DataFrame()
-
     df = pd.read_csv(diff_file, sep='\t')
 
     # 列名: 'compartment_change_hiPSC_var'
@@ -186,32 +176,27 @@ def read_tad_diff_regions(
 
     all_records = []
     for f, source in [(f1, f'{t}_vs_{c}'), (f2, f'{c}_vs_{t}')]:
-        if not f.exists():
-            logger.warning(f"TAD 文件不存在: {f}")
-            continue
         df = pd.read_csv(f, sep='\t')
         df = df[df['chrom'] == 'chr17']
         df['source'] = source
         all_records.append(df)
 
-    if not all_records:
-        logger.warning(f"tad_boundary/{window_mult}b: 无 chr17 数据")
-        return pd.DataFrame()
-
     all_df = pd.concat(all_records, ignore_index=True)
 
     # 合并双向记录
     results = []
-    for idx, row in all_df.iterrows():
+    for _, row in all_df.iterrows():
+        has_partner = pd.notna(row['sample2_start'])
+        range_sample = 'sample2' if has_partner else 'sample1'
         plot_start, plot_end = calc_smart_union_range(
             s1_start=int(row['sample1_start']),
             s1_end=int(row['sample1_end']),
-            s2_start=int(row['sample2_start']),
-            s2_end=int(row['sample2_end']),
+            s2_start=int(row[f'{range_sample}_start']),
+            s2_end=int(row[f'{range_sample}_end']),
             s1_dist_up=float(row['sample1_dist_upstream']),
             s1_dist_down=float(row['sample1_dist_downstream']),
-            s2_dist_up=float(row['sample2_dist_upstream']),
-            s2_dist_down=float(row['sample2_dist_downstream']),
+            s2_dist_up=float(row[f'{range_sample}_dist_upstream']),
+            s2_dist_down=float(row[f'{range_sample}_dist_downstream']),
             default_flank=TAD_DEFAULT_FLANK_BP,
             resolution=TAD_RESOLUTION,
         )
@@ -223,8 +208,8 @@ def read_tad_diff_regions(
             'chrom': row['chrom'],
             'sample1_start': int(row['sample1_start']),
             'sample1_end': int(row['sample1_end']),
-            'sample2_start': int(row['sample2_start']),
-            'sample2_end': int(row['sample2_end']),
+            'sample2_start': int(row['sample2_start']) if has_partner else None,
+            'sample2_end': int(row['sample2_end']) if has_partner else None,
             'plot_start': plot_start,
             'plot_end': plot_end,
             'primary_label': label,
@@ -233,7 +218,10 @@ def read_tad_diff_regions(
             'source': row['source'],
         })
 
-    result_df = pd.DataFrame(results)
+    result_df = pd.DataFrame(results, columns=[
+        'chrom', 'sample1_start', 'sample1_end', 'sample2_start', 'sample2_end',
+        'plot_start', 'plot_end', 'primary_label', 'direction', 'distance', 'source',
+    ])
     logger.info(f"tad_boundary/{window_mult}b: {len(result_df)} 条记录(chr17)")
     return result_df
 
@@ -246,7 +234,7 @@ def read_loop_diff_regions(
 
     路径用 comparison 拼:
         gain:  1_1_{treatment}_unique_loops.tsv
-        lost:  1_1_{control}_unique_loops_vs_{treatment}.tsv
+        lost:  1_1_{control}_unique_loops.tsv
     """
     t, c = comparison.split('--')
     loops_dir = Path(diff_root) / comparison / 'loops'
@@ -255,12 +243,12 @@ def read_loop_diff_regions(
         if diff_type == 'gain':
             file = loops_dir / f'1_1_{t}_unique_loops.tsv'
         elif diff_type == 'lost':
-            file = loops_dir / f'1_1_{c}_unique_loops_vs_{t}.tsv'
+            file = loops_dir / f'1_1_{c}_unique_loops.tsv'
+            legacy_file = loops_dir / f'1_1_{c}_unique_loops_vs_{t}.tsv'
+            if not file.exists() and legacy_file.is_file():
+                file = legacy_file
         else:
-            continue
-        if not file.exists():
-            logger.warning(f"loops 文件不存在: {file}")
-            continue
+            raise ValueError(f"未知的 loops 差异类型: {diff_type}")
         df = pd.read_csv(file, sep='\t', header=0)
         df['diff_type'] = diff_type
         dfs.append(df)
@@ -273,6 +261,18 @@ def read_loop_diff_regions(
     all_df = all_df[all_df['chrom1'] == 'chr17']
     logger.info(f"loops {diff_types}: {len(all_df)} 个 loops(chr17)")
     return all_df
+
+
+def plot_file_times(output_prefix):
+    files = [Path(f"{output_prefix}.{ext}") for ext in ('png', 'svg')]
+    return {file: file.stat().st_mtime_ns for file in files if file.is_file()}
+
+
+def check_plot(output_prefix, before):
+    after = plot_file_times(output_prefix)
+    if len(after) != 2 or any(mtime == before.get(file) for file, mtime in after.items()):
+        raise RuntimeError(f"未生成预期的 PNG 和 SVG: {output_prefix}")
+    return next(iter(after))
 
 
 def plot_compartment_diff_region(
@@ -296,7 +296,7 @@ def plot_compartment_diff_region(
     )
 
     region_safe = f"{chrom}_{start}_{end}".replace(":", "_")
-    output_prefix = str(Path(output_dir) / f"compartment_{region_safe}")
+    output_prefix = str(Path(output_dir) / f"compartment_{region_safe}_{change_type}")
 
     logger.info(f"  compartment: {chrom}:{start}-{end} (center={center_bp}, {change_type})")
 
@@ -321,18 +321,14 @@ def plot_compartment_diff_region(
             logger.warning("No common interval for %s", region_safe)
             return None
         start, end = extents.pop()
-        output_prefix = f"{output_prefix}_{change_type}"
+        before = plot_file_times(output_prefix)
         plot_multi_compartment(
             results=results, output_prefix=output_prefix, vmin=-2, vmax=2,
             plot_size=4.0, bar_height_ratio=0.3, start_pos=start, end_pos=end,
             chrom=chrom, group_name=change_type,
         )
 
-        for ext in ['.png', '.svg']:
-            output_file = Path(f"{output_prefix}{ext}")
-            if output_file.exists():
-                return output_file
-        return None
+        return check_plot(output_prefix, before)
     except Exception as e:
         import traceback
         logger.warning(f"    绘图失败: {e}\n{traceback.format_exc()}")
@@ -353,10 +349,6 @@ def plot_tad_diff_region(
     label = row['primary_label']
     chrom = row['chrom']
 
-    if end - start < tad_window_bp:
-        logger.warning(f"  范围过小,跳过: {chrom}:{start}-{end}")
-        return None
-
     region_safe = f"{chrom}_{start}_{end}".replace(':', '_')
     output_prefix = str(Path(output_dir) / f"tad_{region_safe}_{label}")
 
@@ -370,6 +362,8 @@ def plot_tad_diff_region(
                 f"{OUTPUT_DIR}/1_computation/tad/{sample_internal}/"
                 f"1_0.{basename}.{resolution}.insulation.tsv"
             )
+            if not Path(insulation_path).is_file():
+                raise FileNotFoundError(f"缺少 insulation 文件: {insulation_path}")
             flip = (idx == 1)  # 第二个 sample 翻转
             hics.append({
                 'file': mcool_path,
@@ -384,6 +378,7 @@ def plot_tad_diff_region(
                 'boundary_alpha': 0.9,
             })
 
+        before = plot_file_times(output_prefix)
         quick_plot_integrated(
             hics=hics,
             tracks=[],
@@ -396,11 +391,7 @@ def plot_tad_diff_region(
             dpi=300,
         )
 
-        for ext in ['.png', '.svg']:
-            output_file = Path(f"{output_prefix}{ext}")
-            if output_file.exists():
-                return output_file
-        return None
+        return check_plot(output_prefix, before)
     except Exception as e:
         import traceback
         logger.warning(f"    绘图失败: {e}\n{traceback.format_exc()}")
@@ -426,6 +417,7 @@ def plot_loop_diff_region(row: pd.Series, output_dir, logger):
     logger.info(f"  Loops: {row['chrom1']}:{start}-{end} ({diff_type})")
 
     try:
+        before = plot_file_times(output_prefix)
         plot_multi_heatmap_with_loops(
             mcool_paths=list(SAMPLES.values()),
             loops_paths=[str(loop_tsv), str(loop_tsv)],
@@ -443,11 +435,7 @@ def plot_loop_diff_region(row: pd.Series, output_dir, logger):
             balance=True,
             dpi=1000,
         )
-        for ext in ['.png', '.svg']:
-            output_file = Path(f"{output_prefix}{ext}")
-            if output_file.exists():
-                return output_file
-        return None
+        return check_plot(output_prefix, before)
     except Exception as e:
         import traceback
         logger.warning(f"    绘图失败: {e}\n{traceback.format_exc()}")
@@ -458,7 +446,7 @@ def main():
     parser = argparse.ArgumentParser(description="hiPSC_var vs hiPSC_nor 差异分析可视化")
     parser.add_argument('--diff_root', type=str, default=DIFF_ROOT)
     parser.add_argument('--comparison', type=str, default=COMPARISON)
-    parser.add_argument('--output_root', type=str, default=VIZ_ROOT)
+    parser.add_argument('--output_root', type=Path)
     parser.add_argument('--max_per_type', type=int, default=MAX_PER_TYPE)
     parser.add_argument(
         '--diff_types_compartment', type=str, nargs='+',
@@ -475,16 +463,18 @@ def main():
     parser.add_argument('--tad_window_mults', type=int, nargs='+', default=TAD_WINDOW_MULTS)
     args = parser.parse_args()
 
-    Path(args.output_root).mkdir(parents=True, exist_ok=True)
-    logger = setup_logging(args.output_root)
+    output_root = args.output_root or Path(args.diff_root) / args.comparison / 'viz'
+    output_root.mkdir(parents=True, exist_ok=True)
+    logger = setup_logging(output_root)
 
     print(f"\n{'='*70}")
     print(f"差异分析可视化(Compartment + TAD + Loops)")
     print(f"比较组: {args.comparison}")
     print(f"输入: {args.diff_root}/{args.comparison}")
-    print(f"输出: {args.output_root}")
+    print(f"输出: {output_root}")
     print(f"{'='*70}")
 
+    success = True
     logger.info("=" * 60)
     logger.info("1. Compartment 差异可视化")
     logger.info("=" * 60)
@@ -494,15 +484,16 @@ def main():
         )
         if len(regions) == 0:
             continue
-        type_dir = Path(args.output_root) / 'compartment' / diff_type
+        type_dir = output_root / 'compartment' / diff_type
         type_dir.mkdir(parents=True, exist_ok=True)
         for _, row in regions.head(args.max_per_type).iterrows():
-            plot_compartment_diff_region(
+            output = plot_compartment_diff_region(
                 row=row,
                 comparison=args.comparison,
                 output_dir=type_dir,
                 logger=logger,
             )
+            success = output is not None and success
 
     logger.info("=" * 60)
     logger.info("2. TAD 边界差异可视化")
@@ -515,19 +506,22 @@ def main():
         if len(regions) == 0:
             continue
         for diff_type in args.diff_types_tad:
-            subset = regions[regions['primary_label'] == diff_type] \
-                if 'primary_label' in regions.columns else regions
-            subset = subset.head(args.max_per_type)
-            type_dir = Path(args.output_root) / 'tad_boundary' / f'{wm}b' / diff_type
+            subset = regions[regions['primary_label'] == diff_type]
+            subset = subset[subset['plot_end'] - subset['plot_start'] >= tad_window_bp]
+            subset = subset.drop_duplicates(['chrom', 'plot_start', 'plot_end'])
+            if subset.empty:
+                continue
+            type_dir = output_root / 'tad_boundary' / f'{wm}b' / diff_type
             type_dir.mkdir(parents=True, exist_ok=True)
-            for _, row in subset.iterrows():
-                plot_tad_diff_region(
+            for _, row in subset.head(args.max_per_type).iterrows():
+                output = plot_tad_diff_region(
                     row=row,
                     output_dir=type_dir,
                     resolution=TAD_RESOLUTION,
                     tad_window_bp=tad_window_bp,
                     logger=logger,
                 )
+                success = output is not None and success
 
     logger.info("=" * 60)
     logger.info("3. Loops 差异可视化")
@@ -538,16 +532,21 @@ def main():
         )
         if len(regions) == 0:
             continue
-        type_dir = Path(args.output_root) / 'loops' / diff_type
+        type_dir = output_root / 'loops' / diff_type
         type_dir.mkdir(parents=True, exist_ok=True)
         for _, row in regions.head(args.max_per_type).iterrows():
-            plot_loop_diff_region(row=row, output_dir=type_dir, logger=logger)
+            output = plot_loop_diff_region(row=row, output_dir=type_dir, logger=logger)
+            success = output is not None and success
 
     print(f"\n{'='*70}")
-    print(f"✅ 差异分析可视化完成!")
-    print(f"输出: {args.output_root}")
+    print("✅ 差异分析可视化完成!" if success else "❌ 部分差异分析可视化失败")
+    print(f"输出: {output_root}")
     print(f"{'='*70}")
+    return 0 if success else 1
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        sys.exit(main())
+    except FileNotFoundError as exc:
+        sys.exit(f"缺少文件: {exc.filename or exc}")

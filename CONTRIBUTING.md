@@ -1,26 +1,13 @@
 # Contributing to cfizz
 
-> Chromosome Flow Integration with Zone-Terminal Visualization
-> End-to-end Hi-C differential analysis and zone-terminal visualization.
-
-Thank you for your interest in cfizz. This guide covers the development setup, code and documentation conventions, examples, and the pull-request workflow.
-
 ## Quick start
 
 ```bash
-git clone https://github.com/Cuixiaojian21/cfizz.git
+git clone https://github.com/JC-Faulkner/cfizz.git
 cd cfizz
-
-micromamba env create -f environment.yml
-micromamba activate cfizz
-
-pip install -r requirements.txt
-pip install -e ".[all]"
 ```
 
-Scripts under `examples/` add `src/` to `sys.path`, so an editable install is not strictly required for running them. For regular development, `pip install -e ".[all]"` is recommended.
-
-Install the local cooltools 0.8.0 build first. Use the regression suite in `tests/` for numerical and API checks, then run the relevant examples to verify figures and tables.
+Follow the [installation guide](README.md#installation) to build the local dependencies and install cfizz in editable mode. See [testing](#testing-and-verification) for the test commands and examples.
 
 ## Design principles
 
@@ -105,8 +92,7 @@ cfizz/
 ├── README.zh-CN.md         # Simplified Chinese version
 ├── CONTRIBUTING.md         # this file
 ├── CONTRIBUTING.zh-CN.md   # Chinese version
-├── LICENSE
-└── LICENSE-MITNC
+└── LICENSE
 ```
 
 Do not put the package directly at `cfizz/`, `io/`, `analyze/` and so on. The package lives under `src/cfizz/`; the repository root only contains project files.
@@ -179,7 +165,7 @@ When adding an example:
 With pytest installed in the active environment, run the tests and relevant examples.
 
 ```bash
-python -m pytest -q tests
+python -m pytest -q -W error tests
 python examples/5_0_distance_decay_comparison.py
 python examples/5_1_primary_analysis_template.py
 python examples/5_2_primary_analysis_visualization.py
@@ -230,17 +216,13 @@ Please include:
 - expected vs actual output;
 - traceback or relevant log excerpt.
 
-Open issues at <https://github.com/Cuixiaojian21/cfizz/issues>.
-
 ## Community
 
-- Issues: <https://github.com/Cuixiaojian21/cfizz/issues>
+- Issues: <https://github.com/JC-Faulkner/cfizz/issues>
 - Maintainer: cfizz developers
 
 Be respectful and constructive in discussions.
 
 ## License
 
-By submitting a contribution, you agree to license it under the [MIT License](LICENSE).
-Junfan Chen's new original contributions to this fork are covered by
-[MITNC-1.0](LICENSE-MITNC), as described in the [README](README.md#licensing).
+See [upstream MIT](LICENSE) and the [fork’s terms](LICENSE-MITNC) for attribution and licensing.

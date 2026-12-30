@@ -362,8 +362,10 @@ def resolution_label(resolution: int) -> str:
 
 
 def _window_str(window_bp: int) -> str:
-    """计算 window 字符串(100000 → '100kb')"""
-    return f"{window_bp // 1000}kb"
+    """Format the exact window size in kb or bp."""
+    if window_bp % 1000 == 0:
+        return f"{window_bp // 1000}kb"
+    return f"{window_bp}bp"
 
 
 def compartment(
@@ -407,16 +409,7 @@ def tad(
     """
     Stage 1 TAD 产物路径 helper
     
-    产物命名(process_tads 实际输出):
-    - insulation: {output_dir}/{basename}/1_0.{basename}.{resolution}.insulation.tsv
-    - boundaries: {output_dir}/{basename}/2_0.{basename}.{resolution}.{window}kb.boundaries.tsv
-    
-    mcool_path 可选:若提供,basename = mcool_path.split('.')[0];
-                    若不提供,basename = sample_name
-    
-    Returns:
-        dict: {"basename", "insulation_tsv", "boundaries_tsv", "tads_tsv"}
-        boundaries_tsv 和 tads_tsv 是 callable(window_bp) → str
+    boundaries_tsv 和 tads_tsv 接收以 bp 为单位的窗口大小。
     """
     basename = sample_name if mcool_path is None else cooler_basename(mcool_path)
     res_str = str(resolution)

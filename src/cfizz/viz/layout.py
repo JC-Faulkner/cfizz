@@ -7,42 +7,10 @@ import os
 import numpy as np
 import matplotlib.pyplot as plt
 from cfizz.utils.coordinates import print_coordinate, format_coordinate
-from cfizz.config import DEFAULT_SVG_DPI
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_PLOT_STYLE, DEFAULT_SVG_DPI
+from .plot_style import setup_plot_style, setup_ratio_colormap
 from typing import Optional
-from matplotlib.colors import LinearSegmentedColormap
-
-
-def setup_plot_style():
-    """
-    设置统一的绘图样式，包括字体和字号
-    """
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
-
-
-def setup_ratio_colormap(
-    colors: list = None,
-    bad_color: str = '#EEEEEE',
-    name: str = 'custom_coolwarm'
-) -> LinearSegmentedColormap:
-    """
-    设置比值矩阵（如O/E）的颜色映射
-    
-    参数:
-        colors (list): 颜色列表，默认为 ['blue', 'white', 'red']
-        bad_color (str): 无效值的颜色，默认为 '#EEEEEE'
-        name (str): 颜色映射的名称，默认为 'custom_coolwarm'
-    
-    返回:
-        LinearSegmentedColormap: 自定义的颜色映射对象
-    """
-    if colors is None:
-        colors = ['blue', 'white', 'red']
-    
-    cmap = LinearSegmentedColormap.from_list(name, colors)
-    cmap.set_bad(color=bad_color)
-    
-    return cmap
 
 
 def calculate_heatmap_layout(
@@ -380,6 +348,7 @@ def add_rotated_coordinate_labels(ax, xmin, xmax, ymin, start_pos, end_pos, chro
     ax.text((xmin + xmax) / 2, ymin - 2 * offset, chrom, va='top', ha='center', fontsize=fontsize)
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def setup_colorbar(fig, sc, vmin, vmax, balance=False, 
                   color_scale='linear',
                   colorbar_left=None, colorbar_bottom=None, 
@@ -404,8 +373,6 @@ def setup_colorbar(fig, sc, vmin, vmax, balance=False,
             - 'vertical': label 旋转 90°（适合普通正方形热图）
             - 'horizontal': label 水平放置（适合 45 度旋转热图）
     """
-    # 设置全局字体为 Arial
-    plt.rcParams['font.family'] = 'Arial'
     
     cax = fig.add_axes([colorbar_left, colorbar_bottom, colorbar_width, colorbar_height])
     

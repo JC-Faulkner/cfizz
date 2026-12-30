@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, Normalize
+from matplotlib.figure import Figure
 
 from cfizz.io import read_cooler
 from cfizz.io.insulation import read_insulation_scores
@@ -166,7 +167,7 @@ class HeatmapTracks:
         
         cm_to_inch = 1 / 2.54
         figsize = (layout.total_width_cm * cm_to_inch, layout.total_height_cm * cm_to_inch)
-        fig = plt.figure(figsize=figsize)
+        fig = Figure(figsize=figsize)
         
         matrices = []
         for hfile in hic_files_list:
@@ -285,7 +286,6 @@ class HeatmapTracks:
         output_path = Path(output)
         fig.savefig(f"{output_path}.png", dpi=dpi)
         fig.savefig(f"{output_path}.svg", dpi=svg_dpi)
-        plt.close()
 
     @staticmethod
     def _plot_tracks(
@@ -303,7 +303,6 @@ class HeatmapTracks:
         绘制 genomic tracks 到 fig 上的 layout.tracks_axes 指定位置。
 
         """
-        import os as _os
         from cfizz.api.integrated.tracks.simple import (
             create_track,
             format_y_axis_value,
@@ -343,27 +342,15 @@ class HeatmapTracks:
 
             try:
                 track = create_track(track_file, **tk)
-            except Exception as e:
-                ax.text(
-                    0.5, 0.5,
-                    f'? {_os.path.basename(track_file)}: {e}',
-                    ha='center', va='center',
-                    transform=ax.transAxes, fontsize=5,
-                )
-                continue
+            except Exception as err:
+                raise ValueError(f"Could not load track {track_file}. {err}") from err
 
             track_region = TrackGenomeRange(region.chrom, region.start, region.end)
 
             try:
                 track.plot(ax, track_region)
-            except Exception as e:
-                ax.text(
-                    0.5, 0.5,
-                    f'! plot failed: {e}',
-                    ha='center', va='center',
-                    transform=ax.transAxes, fontsize=5,
-                )
-                continue
+            except Exception as err:
+                raise ValueError(f"Could not plot track {track_file}. {err}") from err
 
             if track.config.name:
                 ax.text(
@@ -635,10 +622,11 @@ def _plot_tad_boundaries_on_heatmap(
             windows=window_size,
             chrom=chrom,
             start=matrix_start,
-            end=matrix_end
+            end=matrix_end,
+            require_boundaries=True,
         )
         
-        if ins_data is None or len(ins_data) == 0:
+        if not ins_data['is_boundary'].any():
             return
         
         n = matrix_shape[0]
@@ -646,9 +634,6 @@ def _plot_tad_boundaries_on_heatmap(
         boundary_matrix = _mark_boundaries_from_insulation(
             ins_data, mock_matrix, matrix_start, resolution
         )
-        
-        if isinstance(boundary_cmap, str):
-            cmap = plt.colormaps.get_cmap(boundary_cmap)
         
         import itertools
         
@@ -680,14 +665,14 @@ def _plot_tad_boundaries_on_heatmap(
         processed_matrix[mask] = np.clip(processed_matrix[mask], 0, 1)
         
         if flip_vertical:
-            ax.pcolormesh(x, y, processed_matrix, cmap=cmap, alpha=boundary_alpha, 
+            ax.pcolormesh(x, y, processed_matrix, cmap=boundary_cmap, alpha=boundary_alpha,
                          vmin=0, vmax=1, rasterized=True)
         else:
-            ax.pcolormesh(x, y, np.flipud(processed_matrix), cmap=cmap, alpha=boundary_alpha,
+            ax.pcolormesh(x, y, np.flipud(processed_matrix), cmap=boundary_cmap, alpha=boundary_alpha,
                          vmin=0, vmax=1, rasterized=True)
         
-    except Exception as e:
-        print(f"Warning: Could not plot TAD boundaries: {e}")
+    except Exception as err:
+        raise ValueError(f"Could not plot TAD boundaries from {insulation_path}. {err}") from err
 
 
 def _add_loops_to_heatmap_45deg(
@@ -703,12 +688,7 @@ def _add_loops_to_heatmap_45deg(
     flip_vertical: bool = False
 ):
     """
-    Add loops annotations to a 45-degree rotated Hi-C heatmap.
-
-    This function uses the same coordinate transformation as _pcolormesh_45deg:
-    - Rotation matrix: t = [[1, 0.5], [-1, 0.5]]
-    - Transforms genomic coordinates (i, j) to rotated coordinates (x, y)
-    - Key difference: coordinates are passed in REVERSED order to the rotation matrix
+    Plot BEDPE anchor centers on a 45-degree rotated Hi-C heatmap.
 
     Parameters
     ----------
@@ -731,148 +711,49 @@ def _add_loops_to_heatmap_45deg(
     loop_size : float
         Size of loop markers (scatter s parameter)
     flip_vertical : bool
-        Whether heatmap is flipped vertically
+        Heatmap orientation. The axes limits select the visible marker from each
+        mirrored pair, so both orientations use the same marker coordinates.
     """
     try:
         from cfizz.io.loops import read_loops
+        from cfizz.viz.loop import add_loops_to_heatmap_45deg
 
-        loops_data = read_loops(
-            file_path=loops_path,
-            chrom=chrom,
-            start=start,
-            end=start + matrix.shape[0] * resolution
-        )
+        try:
+            loops_data = read_loops(file_path=loops_path)
+        except pd.errors.EmptyDataError:
+            # Headerless BEDPE files have no rows when the caller finds no loops.
+            return
 
-        if loops_data is None or len(loops_data) == 0:
+        if loops_data.empty:
+            return
+
+        coordinate_cols = ['start1', 'end1', 'start2', 'end2']
+        coordinates = loops_data[coordinate_cols].apply(pd.to_numeric)
+        if (
+            loops_data[['chrom1', 'chrom2']].isna().any().any()
+            or not np.isfinite(coordinates).all().all()
+            or coordinates.mod(1).ne(0).any().any()
+            or coordinates[['start1', 'start2']].lt(0).any().any()
+            or coordinates['end1'].lt(coordinates['start1']).any()
+            or coordinates['end2'].lt(coordinates['start2']).any()
+        ):
+            raise ValueError("Invalid BEDPE anchor coordinates.")
+        loops_data[coordinate_cols] = coordinates
+
+        loops_data = loops_data.loc[
+            (loops_data['chrom1'] == chrom) & (loops_data['chrom2'] == chrom)
+        ]
+        if loops_data.empty:
             print(f"No loops found in region {chrom}:{start:,}")
             return
 
-        print(f"\n🔍 Adding {len(loops_data)} loops to 45-deg heatmap...")
+        add_loops_to_heatmap_45deg(
+            ax, loops_data, matrix, start, resolution,
+            loop_color=loop_color, loop_alpha=loop_alpha, loop_size=loop_size,
+        )
 
-        # Rotation matrix for 45-degree transformation (same as heatmap)
-        rotation_matrix = np.array([[1, 0.5], [-1, 0.5]])
-        region_start = start
-        matrix_size = matrix.shape[0]
-
-        loops_added = 0
-        loops_skipped = 0
-        for idx, loop in loops_data.iterrows():
-            anchor1_genome = (loop['start1'] + loop['end1']) / 2
-            anchor2_genome = (loop['start2'] + loop['end2']) / 2
-
-            if not (region_start <= anchor1_genome < region_start + matrix_size * resolution and
-                    region_start <= anchor2_genome < region_start + matrix_size * resolution):
-                loops_skipped += 1
-                continue
-
-            # Look for the strongest nearby bin to account for anchor rounding.
-            # Center each marker between opposite corners of its rotated bin.
-            offset = resolution / 2
-
-            if flip_vertical:
-                import itertools
-                n = matrix.shape[0]
-                start_pos_vector = [start + resolution * i for i in range(n + 1)]
-                t = np.array([[1, 0.5], [-1, 0.5]])
-                
-                matrix_a = np.dot(
-                    np.array([
-                        (i[1], i[0])
-                        for i in itertools.product(start_pos_vector, start_pos_vector)
-                    ]),
-                    t
-                )
-                x_mesh = matrix_a[:, 1].reshape(n + 1, n + 1)
-                y_mesh = matrix_a[:, 0].reshape(n + 1, n + 1)
-                
-                s_l = range(int(anchor1_genome // resolution),
-                            int(np.ceil((anchor1_genome + offset) / float(resolution))) + 1)
-                e_l = range(int(anchor2_genome // resolution),
-                            int(np.ceil((anchor2_genome + offset) / float(resolution))) + 1)
-                
-                si, ei, max_signal = None, None, -np.inf
-                region_start_bin = int(start // resolution)
-                for i in s_l:
-                    for j in e_l:
-                        st = i - region_start_bin
-                        et = j - region_start_bin
-                        if (0 <= st < matrix.shape[0]) and (0 <= et < matrix.shape[0]):
-                            if matrix[st, et] > max_signal:
-                                si, ei = st, et
-                                max_signal = matrix[st, et]
-                
-                if si is None or ei is None:
-                    loops_skipped += 1
-                    continue
-                
-                k1, k2 = si, ei
-                
-                x1 = (x_mesh[k1, k2] + x_mesh[k1+1, k2+1]) / 2
-                y1 = (y_mesh[k1, k2] + y_mesh[k1+1, k2+1]) / 2
-                
-                k1_t, k2_t = ei, si
-                x2 = (x_mesh[k1_t, k2_t] + x_mesh[k1_t+1, k2_t+1]) / 2
-                y2 = (y_mesh[k1_t, k2_t] + y_mesh[k1_t+1, k2_t+1]) / 2
-            else:
-                import itertools
-                n = matrix.shape[0]
-                start_pos_vector = [start + resolution * i for i in range(n + 1)]
-                t = np.array([[1, 0.5], [-1, 0.5]])
-                
-                # Match the row reversal used to draw the upper triangle.
-                matrix_a = np.dot(
-                    np.array([
-                        (i[1], i[0])
-                        for i in itertools.product(start_pos_vector[::-1], start_pos_vector)
-                    ]),
-                    t
-                )
-                x_mesh = matrix_a[:, 1].reshape(n + 1, n + 1)
-                y_mesh = matrix_a[:, 0].reshape(n + 1, n + 1)
-                
-                s_l = range(int(anchor1_genome // resolution),
-                            int(np.ceil((anchor1_genome + offset) / float(resolution))) + 1)
-                e_l = range(int(anchor2_genome // resolution),
-                            int(np.ceil((anchor2_genome + offset) / float(resolution))) + 1)
-                
-                si, ei, max_signal = None, None, -np.inf
-                region_start_bin = int(start // resolution)
-                for i in s_l:
-                    for j in e_l:
-                        st = i - region_start_bin
-                        et = j - region_start_bin
-                        if (0 <= st < matrix.shape[0]) and (0 <= et < matrix.shape[0]):
-                            if matrix[st, et] > max_signal:
-                                si, ei = st, et
-                                max_signal = matrix[st, et]
-                
-                if si is None or ei is None:
-                    loops_skipped += 1
-                    continue
-                
-                k1, k2 = n - 1 - si, ei
-                
-                x1 = (x_mesh[k1, k2] + x_mesh[k1+1, k2+1]) / 2
-                y1 = (y_mesh[k1, k2] + y_mesh[k1+1, k2+1]) / 2
-                
-                k1_t, k2_t = n - 1 - ei, si
-                x2 = (x_mesh[k1_t, k2_t] + x_mesh[k1_t+1, k2_t+1]) / 2
-                y2 = (y_mesh[k1_t, k2_t] + y_mesh[k1_t+1, k2_t+1]) / 2
-
-            ax.scatter(x1, y1, s=loop_size, c='none', marker='o',
-                      edgecolors=loop_color, alpha=loop_alpha, linewidths=0.8,
-                      zorder=10)
-
-            ax.scatter(x2, y2, s=loop_size, c='none', marker='o',
-                      edgecolors=loop_color, alpha=loop_alpha, linewidths=0.8,
-                      zorder=10)
-
-            loops_added += 1
-
-        print(f"✓ Added {loops_added} loops, skipped {loops_skipped}")
-
-    except Exception as e:
-        print(f"Warning: Could not add loops: {e}")
+    except Exception as err:
+        raise ValueError(f"Could not add loops from {loops_path}. {err}") from err
 
 
 class GenomeRange:

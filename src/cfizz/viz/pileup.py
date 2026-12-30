@@ -8,6 +8,8 @@ Functions for creating aggregate plots:
 
 """
 
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_FONT_FAMILY, DEFAULT_PLOT_STYLE
 import os
 import numpy as np
 import pandas as pd
@@ -583,6 +585,7 @@ def analyze_tad_boundary_pileup(
     )
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_multi_tad_boundary_pileup(
     mcool_paths: List[str],
     boundaries_list: List[pd.DataFrame],
@@ -738,8 +741,6 @@ def plot_multi_tad_boundary_pileup(
     layout = calculate_heatmap_layout(n_plots=n_cols, plot_size=plot_size)
     fig = plt.figure(figsize=(layout['fig_width'], layout['fig_height']))
     
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
     
     for i, (matrix, name) in enumerate(zip(all_matrices, sample_names)):
         col = i % n_cols
@@ -761,7 +762,7 @@ def plot_multi_tad_boundary_pileup(
         
         ax.text(0.5, 1.02, name, 
                 transform=ax.transAxes, ha='center', va='bottom', 
-                fontsize=5, fontname='Arial')
+                fontsize=5, fontname=DEFAULT_FONT_FAMILY)
         
         if i == 0:
             ax.set_xlabel('boundary position')

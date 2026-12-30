@@ -11,11 +11,12 @@ Key functions:
 
 """
 
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_PLOT_STYLE
 import numpy as np
 import pandas as pd
 from typing import Optional, Tuple, List, Dict, Any
 import warnings
-import os
 from pathlib import Path
 
 warnings.filterwarnings('ignore', category=RuntimeWarning)
@@ -26,56 +27,29 @@ def identify_boundaries(
     window_size: int,
     threshold_method: str = 'otsu'
 ) -> pd.DataFrame:
-    """
-    Identify TAD boundaries from insulation scores using threshold method.
+    """Select precomputed boundary calls or threshold strengths with 'otsu' or 'li'."""
+    from cfizz.io.insulation import _cooltools_threshold
 
-    Uses Otsu's method or Li's method to automatically determine
-    the threshold for boundary identification.
-
-    Parameters
-    ----------
-    insulation_df : pd.DataFrame
-        Insulation scores DataFrame from cooltools
-    window_size : int
-        Window size in bp (e.g., 100000 for 100kb)
-    threshold_method : str
-        Threshold method: 'otsu' or 'li'
-
-    Returns
-    -------
-    pd.DataFrame
-        Boundaries DataFrame with columns [chrom, start, end, ...]
-
-    Notes
-    -----
-    The insulation_df must contain:
-    - 'chrom', 'start', 'end' columns
-    - 'is_boundary_{window_size}' column (from cooltools)
-
-    Correspondence with hicviz:
-    >>> from hicviz.core.tads import identify_boundaries
-    >>> # Equivalent to hicviz's identify_boundaries()
-    """
+    method = _cooltools_threshold(threshold_method)
     is_boundary_col = f'is_boundary_{window_size}'
+    if is_boundary_col in insulation_df.columns:
+        return insulation_df[insulation_df[is_boundary_col]].copy()
 
-    if is_boundary_col not in insulation_df.columns:
-        strength_col = f'boundary_strength_{window_size}'
-        if strength_col in insulation_df.columns:
-            strength_values = insulation_df[strength_col].dropna().values
-            if len(strength_values) > 0:
-                from skimage.filters import threshold_li, threshold_otsu
-                if threshold_method == 'otsu':
-                    threshold = threshold_otsu(strength_values)
-                else:
-                    threshold = threshold_li(strength_values)
-                boundaries = insulation_df[insulation_df[strength_col] >= threshold].copy()
-                return boundaries
-        raise ValueError(f"Neither '{is_boundary_col}' nor 'boundary_strength_{window_size}' found in insulation_df. "
+    strength_col = f'boundary_strength_{window_size}'
+    if strength_col not in insulation_df.columns:
+        raise ValueError(f"Neither '{is_boundary_col}' nor '{strength_col}' found in insulation_df. "
                         f"Available columns: {insulation_df.columns.tolist()}")
 
-    boundaries = insulation_df[insulation_df[is_boundary_col]].copy()
+    strengths = insulation_df[strength_col]
+    valid = np.isfinite(strengths)
+    if not valid.any():
+        return insulation_df.iloc[:0].copy()
 
-    return boundaries
+    from skimage.filters import threshold_li, threshold_otsu
+
+    threshold = threshold_otsu if method == 'Otsu' else threshold_li
+    cutoff = threshold(strengths[valid].to_numpy(dtype=float))
+    return insulation_df[valid & (strengths >= cutoff)].copy()
 
 
 def identify_boundaries_simple(
@@ -249,8 +223,6 @@ def call_tads(boundaries, matrix, resolution, min_tad_size=5, max_tad_size=100):
 from pathlib import Path
 from scipy.spatial import KDTree
 import logging
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 TAD_COLORS = {
@@ -260,10 +232,6 @@ TAD_COLORS = {
 }
 
 WINDOW_MULTIPLES = [50, 10, 5]
-
-plt.rcParams['font.family'] = 'Arial'
-plt.rcParams['font.size'] = 5
-
 
 def get_actual_window(window_mult: int, resolution: int = 10000) -> int:
     """将倍数转换为实际的窗口大小(bp)"""
@@ -379,8 +347,7 @@ def calculate_boundary_context(boundaries: pd.DataFrame) -> pd.DataFrame:
     
     for chrom in boundaries['chrom'].unique():
         chrom_mask = boundaries['chrom'] == chrom
-        chrom_boundaries = boundaries[chrom_mask].copy().reset_index(drop=True)
-        chrom_boundaries = chrom_boundaries.sort_values('start').reset_index(drop=True)
+        chrom_boundaries = boundaries.loc[chrom_mask].sort_values('start')
         
         for i in range(len(chrom_boundaries)):
             current = chrom_boundaries.iloc[i]
@@ -397,7 +364,7 @@ def calculate_boundary_context(boundaries: pd.DataFrame) -> pd.DataFrame:
             
             adaptive_threshold = min(abs(dist_up), abs(dist_down)) / 2 if (np.isfinite(dist_up) and np.isfinite(dist_down)) else np.inf
             
-            idx = boundaries[chrom_mask].index[i]
+            idx = current.name
             boundaries.loc[idx, 'dist_to_upstream'] = dist_up
             boundaries.loc[idx, 'dist_to_downstream'] = dist_down
             boundaries.loc[idx, 'adaptive_threshold'] = adaptive_threshold
@@ -430,24 +397,38 @@ def generate_dual_direction_pairing(boundaries1: pd.DataFrame, boundaries2: pd.D
     Tuple[pd.DataFrame, pd.DataFrame]
         双向配对结果
     """
+    columns = [
+        'chrom', 'sample1', 'sample1_start', 'sample1_end',
+        'sample1_dist_upstream', 'sample1_dist_downstream', 'sample1_adaptive_threshold',
+        'sample2', 'sample2_start', 'sample2_end',
+        'sample2_dist_upstream', 'sample2_dist_downstream', 'sample2_adaptive_threshold',
+        'distance', 'direction', 'abs_distance', 'min_threshold',
+    ]
+
     def pair_one_direction(b_from, b_to, from_name, to_name):
         paired_details = []
         for chrom in b_from['chrom'].unique():
-            if chrom not in b_to['chrom'].unique():
-                continue
-            
-            b_from_chrom = b_from[b_from['chrom'] == chrom].copy().sort_values('start').reset_index(drop=True)
-            b_to_chrom = b_to[b_to['chrom'] == chrom].copy().sort_values('start').reset_index(drop=True)
+            b_from_chrom = b_from[b_from['chrom'] == chrom].sort_values('start')
+            b_to_chrom = b_to[b_to['chrom'] == chrom].sort_values('start')
             
             positions_to = b_to_chrom['start'].values.reshape(-1, 1)
-            tree = KDTree(positions_to)
+            tree = KDTree(positions_to) if not b_to_chrom.empty else None
             
             for _, row_from in b_from_chrom.iterrows():
-                pos = row_from['start']
-                dist, idx = tree.query([pos])
-                row_to = b_to_chrom.iloc[idx]
-                
-                distance = row_to['start'] - row_from['start']
+                if tree is None:
+                    row_to = {}
+                    distance = np.nan
+                    direction = None
+                    min_threshold = np.nan
+                else:
+                    _, idx = tree.query([row_from['start']])
+                    row_to = b_to_chrom.iloc[idx]
+                    distance = row_to['start'] - row_from['start']
+                    direction = 'Downstream' if distance > 0 else ('Upstream' if distance < 0 else 'No_shift')
+                    min_threshold = min(
+                        row_from.get('adaptive_threshold', np.inf),
+                        row_to.get('adaptive_threshold', np.inf),
+                    )
                 
                 paired_details.append({
                     'chrom': chrom,
@@ -458,18 +439,18 @@ def generate_dual_direction_pairing(boundaries1: pd.DataFrame, boundaries2: pd.D
                     'sample1_dist_downstream': row_from.get('dist_to_downstream', np.nan),
                     'sample1_adaptive_threshold': row_from.get('adaptive_threshold', np.nan),
                     'sample2': to_name,
-                    'sample2_start': row_to['start'],
-                    'sample2_end': row_to['end'],
+                    'sample2_start': row_to.get('start', np.nan),
+                    'sample2_end': row_to.get('end', np.nan),
                     'sample2_dist_upstream': row_to.get('dist_to_upstream', np.nan),
                     'sample2_dist_downstream': row_to.get('dist_to_downstream', np.nan),
                     'sample2_adaptive_threshold': row_to.get('adaptive_threshold', np.nan),
                     'distance': distance,
-                    'direction': 'Downstream' if distance > 0 else ('Upstream' if distance < 0 else 'No_shift'),
+                    'direction': direction,
                     'abs_distance': abs(distance),
-                    'min_threshold': min(row_from.get('adaptive_threshold', np.inf), row_to.get('adaptive_threshold', np.inf))
+                    'min_threshold': min_threshold,
                 })
         
-        return pd.DataFrame(paired_details)
+        return pd.DataFrame(paired_details, columns=columns)
     
     logger.info(f"    方向1: {sample1_name} -> {sample2_name}")
     paired_df1 = pair_one_direction(boundaries1, boundaries2, sample1_name, sample2_name)
@@ -496,7 +477,9 @@ def generate_final_classification(paired_df: pd.DataFrame, sample1_name: str, sa
         abs_distance = row['abs_distance']
         min_threshold = row['min_threshold']
         
-        if abs_distance == 0:
+        if pd.isna(abs_distance):
+            classification = 'Unique_boundary'
+        elif abs_distance == 0:
             classification = 'Stable_boundary'
         elif abs_distance < min_threshold:
             classification = 'Boundary_shift'
@@ -551,6 +534,7 @@ def load_plot_data_tad(plot_data_file: Path, logger: logging.Logger) -> pd.DataF
     return df
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_tad_stacked_bar(plot_data: pd.DataFrame, comparison: str, window_mult: int,
                           output_dir: Path, logger: logging.Logger) -> None:
     """
@@ -749,14 +733,7 @@ def process_tads(
     nproc: int = 1,
     verbose: bool = False
 ) -> Tuple[Dict[int, pd.DataFrame], Dict[int, pd.DataFrame]]:
-    """
-    Complete TAD analysis pipeline.
-
-    This function combines all TAD analysis steps:
-    1. Compute insulation scores
-    2. Identify boundaries for each window
-    3. Extract TADs for each window
-    4. Save results to files
+    """Compute insulation scores, call boundaries and TADs, and save them as TSVs.
 
     Parameters
     ----------
@@ -779,40 +756,19 @@ def process_tads(
 
     Returns
     -------
-    Tuple[Dict, Dict]
-        - boundaries_dict: {window_size: boundaries_df}
-        - tads_dict: {window_size: tads_df}
-
-    Output files
-    ------------
-    The following files are saved to output_dir:
-    - 1_0.{sample}.{resolution}.insulation.tsv           # Insulation scores
-    - 2_0.{sample}.{resolution}.{window}kb.boundaries.tsv  # Boundaries
-    - 2_1.{sample}.{resolution}.{window}kb.tads.tsv       # TADs
-
-    Correspondence with hicviz:
-    >>> from hicviz.core.tads import process_tads
-    >>> boundaries, tads = process_tads(
-    ...     mcool_path="sample.mcool",
-    ...     resolution=10000,
-    ...     windows=[50000, 100000, 500000],
-    ...     output_dir="./output",
-    ...     nproc=20
-    ... )
+    tuple[dict[int, pd.DataFrame], dict[int, pd.DataFrame]]
+        Boundaries and TADs keyed by window size in bp.
     """
     from cfizz.io.insulation import compute_insulation_from_cooler
+    from cfizz.io.paths import cooler_basename, tad as tad_paths
 
-    os.makedirs(output_dir, exist_ok=True)
-
-    from cfizz.io.paths import cooler_basename
     basename = cooler_basename(cooler_path)
+    files = tad_paths(basename, output_dir, resolution, windows)
 
     if verbose:
         print(f"Processing TADs for {basename}")
         print(f"  Resolution: {resolution} bp")
-        print(f"  Windows: {[w//1000 for w in windows]}kb")
-
-    if verbose:
+        print(f"  Windows: {windows} bp")
         print("  Computing insulation scores...")
 
     insulation_df = compute_insulation_from_cooler(
@@ -820,13 +776,12 @@ def process_tads(
         resolution=resolution,
         windows=windows,
         nproc=nproc,
-        verbose=verbose
+        verbose=verbose,
+        threshold_method=threshold_method,
     )
 
-    insulation_file = os.path.join(
-        output_dir,
-        f"1_0.{basename}.{resolution}.insulation.tsv"
-    )
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    insulation_file = files['insulation_tsv']
     insulation_df.to_csv(insulation_file, index=False, sep='\t')
 
     if verbose:
@@ -836,10 +791,8 @@ def process_tads(
     tads_dict = {}
 
     for window_size in windows:
-        window_str = f"{window_size // 1000}kb"
-
         if verbose:
-            print(f"  Processing {window_str}...")
+            print(f"  Processing {window_size} bp...")
 
         boundaries = identify_boundaries(
             insulation_df,
@@ -855,16 +808,10 @@ def process_tads(
         )
         tads_dict[window_size] = tads
 
-        boundaries_file = os.path.join(
-            output_dir,
-            f"2_0.{basename}.{resolution}.{window_str}.boundaries.tsv"
-        )
+        boundaries_file = files['boundaries_tsv'](window_size)
         boundaries.to_csv(boundaries_file, index=False, sep='\t')
 
-        tads_file = os.path.join(
-            output_dir,
-            f"2_1.{basename}.{resolution}.{window_str}.tads.tsv"
-        )
+        tads_file = files['tads_tsv'](window_size)
         tads.to_csv(tads_file, index=False, sep='\t')
 
         if verbose:

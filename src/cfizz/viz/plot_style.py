@@ -7,15 +7,14 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 from typing import Optional
-from cfizz.config import DEFAULT_SVG_DPI
+from cfizz.config import DEFAULT_FONT_FAMILY, DEFAULT_PLOT_STYLE, DEFAULT_SVG_DPI
 
 
 def setup_plot_style():
     """
     设置统一的绘图样式，包括字体和字号
     """
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
+    plt.rcParams.update(DEFAULT_PLOT_STYLE)
 
 
 def setup_ratio_colormap(
@@ -36,11 +35,8 @@ def setup_ratio_colormap(
     """
     if colors is None:
         colors = ['blue', 'white', 'red']
-    
-    cmap = LinearSegmentedColormap.from_list(name, colors)
-    cmap.set_bad(color=bad_color)
-    
-    return cmap
+
+    return LinearSegmentedColormap.from_list(name, colors).with_extremes(bad=bad_color)
 
 
 def calculate_heatmap_layout(
@@ -323,12 +319,12 @@ def add_bar_coordinates(ax, label="", show_labels=True, fontsize=5, xmin=None, x
         for y in yticks:
             ax.text(0, y, f'{y:.1f}',
                     ha='right', va='center',
-                    fontsize=fontsize, fontname='Arial',
+                    fontsize=fontsize, fontname=DEFAULT_FONT_FAMILY,
                     transform=ax.get_yaxis_transform())
         if label:
             ax.text(0, 0, label,
                     ha='right', va='center',
-                    fontsize=fontsize, fontname='Arial',
+                    fontsize=fontsize, fontname=DEFAULT_FONT_FAMILY,
                     rotation=90,
                     transform=ax.get_yaxis_transform())
     

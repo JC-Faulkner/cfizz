@@ -1,4 +1,4 @@
-# CPython 3.12, Linux x86_64. NumPy and all four local wheels come from the driver.
+# CPython 3.12, Linux x86_64. The driver supplies NumPy and the local wheels.
 asciitree==1.0.0
 bioframe==0.8.0+cfizz.1
 certifi==2026.11.20
@@ -13,7 +13,7 @@ dill==0.4.1
 fonttools==4.69.1
 formulaic==1.2.2
 h5py==3.16.0
-hicpeaks==0.3.9
+hicpeaks==0.3.9+cfizz.1
 idna==3.22
 imageio==2.39.0
 iniconfig==2.3.1

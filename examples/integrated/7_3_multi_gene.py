@@ -51,7 +51,6 @@ MERGED_BW_DIR = DEMO_DATA
 RNA_BW_DIR = DEMO_DATA
 
 OUTPUT_DIR = Path(__file__).resolve().parent.parent.parent / "demo" / "output" / "7_3_multi_gene"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # 区域扩展配置(bp)
 SCALE_CONFIG = {
@@ -90,45 +89,36 @@ COMPARISONS = {
 }
 
 
+def require_file(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f"缺少输入文件: {path}")
+    return str(path)
+
+
 def get_hic_path(sample: str) -> str:
     """获取 Hi-C mcool 路径"""
-    hic_file = HIC_FILES[sample]
-    return str(hic_file) if hic_file.exists() else None
+    return require_file(HIC_FILES[sample])
 
 
 def get_bw_path(sample: str, assay_type: str, chrom: str) -> str:
     """获取 BigWig 文件路径"""
     if assay_type == "rna":
-        bw_file = RNA_BW_DIR / f"{sample}_{chrom}_mean.bw"
-        if bw_file.exists():
-            return str(bw_file)
-        return None
-
-    if assay_type == "atac":
-        bw_file = MERGED_BW_DIR / f"{sample}_ATAC-Seq_{chrom}_mean.bw"
-    elif assay_type == "h3k27ac":
-        bw_file = MERGED_BW_DIR / f"{sample}_CUTTag-H3K27ac_{chrom}_mean.bw"
-    elif assay_type == "ctcf":
-        bw_file = MERGED_BW_DIR / f"{sample}_CUTTag-CTCF_{chrom}_mean.bw"
-    else:
-        return None
-
-    if bw_file.exists():
-        return str(bw_file)
-    return None
+        return require_file(RNA_BW_DIR / f"{sample}_{chrom}_mean.bw")
+    assay_name = {"atac": "ATAC-Seq", "h3k27ac": "CUTTag-H3K27ac", "ctcf": "CUTTag-CTCF"}[assay_type]
+    return require_file(MERGED_BW_DIR / f"{sample}_{assay_name}_{chrom}_mean.bw")
 
 
 def get_gene_gtf_path(gene_name: str) -> str:
     """获取基因 GTF 路径(已切好)"""
     gene_gtf = GENE_GTF_DIR / f"{gene_name}.gtf"
-    return str(gene_gtf) if gene_gtf.exists() else None
+    if not gene_gtf.is_file():
+        extract_gene_from_full_gtf(gene_name)
+    return require_file(gene_gtf)
 
 
 def get_enhancers_bed_path() -> str:
     """获取 Enhancers BED 文件路径"""
-    if ENHANCER_BED_FILE.exists():
-        return str(ENHANCER_BED_FILE)
-    return None
+    return require_file(ENHANCER_BED_FILE)
 
 
 def extract_gene_region(gene_name: str) -> dict:
@@ -225,25 +215,18 @@ def extract_gene_from_full_gtf(gene_name: str) -> str:
     return None
 
 
-def merge_gtf_files(gene_names: list, output_path: str) -> bool:
-    """合并多个基因的 GTF 文件
-    7_3 增强:单个 gene GTF 缺失时 fallback 到 extract_gene_from_full_gtf
-    """
-    all_lines = []
-    for gene_name in gene_names:
-        gtf_path = get_gene_gtf_path(gene_name)
-        if not gtf_path:
-            gtf_path = extract_gene_from_full_gtf(gene_name)
-        if gtf_path and Path(gtf_path).exists():
-            with open(gtf_path, "r") as f:
-                all_lines.extend(f.readlines())
+def merge_gtf_files(gene_names: list, output_path: str) -> None:
+    """合并多个基因的 GTF 文件"""
+    with open(output_path, "w", encoding="utf-8") as merged:
+        for gene_name in gene_names:
+            gtf_path = get_gene_gtf_path(gene_name)
+            with open(gtf_path, encoding="utf-8") as gtf:
+                contents = gtf.read().rstrip()
+            if not contents:
+                raise ValueError(f"GTF 文件为空: {gtf_path}")
+            merged.write(contents + "\n")
             print(f"  [OK] 添加GTF: {gene_name}")
-    if all_lines:
-        with open(output_path, "w") as f:
-            f.writelines(all_lines)
-        print(f"  [合并] 已合并 {len(gene_names)} 个基因的GTF到: {output_path}")
-        return True
-    return False
+    print(f"  [合并] 已合并 {len(gene_names)} 个基因的GTF到: {output_path}")
 
 
 def run_multi_gene_visualization(
@@ -267,75 +250,30 @@ def run_multi_gene_visualization(
     hics = []
     for i, sample in enumerate(samples["hic"]):
         hic_path = get_hic_path(sample)
-        if hic_path:
-            hics.append({
-                "file": hic_path,
-                "triangle_ratio": 1,
-                "cmap": "Reds",
-                "color_scale": "linear",
-                "balance": True,
-                "name": sample,
-                "flip_vertical": (i == 1),
-            })
-            print(f"  [OK] Hi-C {sample}")
-        else:
-            print(f"  [警告] Hi-C {sample}: 文件不存在")
-
-    tracks = []
-    temp_gtf = None
-
-    # 第一条轨道紧邻 Hi-C 热图。
-    if len(gene_names) == 1:
-        gtf_path = get_gene_gtf_path(gene_names[0])
-        if gtf_path:
-            tracks.append({
-                "file": gtf_path,
-                "color": "#666666",
-                "name": None,
-                "height_cm": kwargs.get("gtf_height", 0.5),
-                "gtf_style": "flybase",
-                "labels": True,
-                "fontsize": kwargs.get("fontsize", 5),
-                "color_utr": "blue",
-                "border_color": "black",
-                "color_backbone": "black",
-                "line_width": 1.0,
-            })
-            print(f"  [OK] GTF: {gene_names[0]}")
-        else:
-            print(f"  [警告] GTF {gene_names[0]} 不存在")
-    else:
-        temp_gtf = tempfile.NamedTemporaryFile(mode="w", suffix=".gtf", delete=False)
-        temp_gtf.close()
-        if merge_gtf_files(gene_names, temp_gtf.name):
-            tracks.append({
-                "file": temp_gtf.name,
-                "color": "#666666",
-                "name": None,
-                "height_cm": kwargs.get("gtf_height", 0.5) * min(len(gene_names), 7),
-                "gtf_style": "flybase",
-                "labels": True,
-                "fontsize": kwargs.get("fontsize", 5),
-                "color_utr": "blue",
-                "border_color": "black",
-                "color_backbone": "black",
-                "line_width": 1.0,
-            })
-
-    enhancer_bed_path = get_enhancers_bed_path()
-    if enhancer_bed_path:
-        tracks.append({
-            "file": enhancer_bed_path,
-            "color": "purple",
-            "name": "Enhancers",
-            "height_cm": 0.8,
-            "labels": False,
-            "fontsize": 5,
-            "line_width": 0.5,
+        hics.append({
+            "file": hic_path,
+            "triangle_ratio": 1,
+            "cmap": "Reds",
+            "color_scale": "linear",
+            "balance": True,
+            "name": sample,
+            "flip_vertical": (i == 1),
         })
-        print(f"  [OK] Enhancers BED")
-    else:
-        print(f"  [警告] Enhancers BED: 文件不存在")
+        print(f"  [OK] Hi-C {sample}")
+
+    if not hics:
+        raise ValueError(f"比较组没有配置 Hi-C 文件: {comparison}")
+
+    tracks = [{
+        "file": get_enhancers_bed_path(),
+        "color": "purple",
+        "name": "Enhancers",
+        "height_cm": 0.8,
+        "labels": False,
+        "fontsize": 5,
+        "line_width": 0.5,
+    }]
+    print("  [OK] Enhancers BED")
 
     bw_assay_order = ["atac", "h3k27ac", "ctcf", "rna"]
 
@@ -343,9 +281,6 @@ def run_multi_gene_visualization(
     for assay in bw_assay_order:
         for sample in samples[assay]:
             bw_path = get_bw_path(sample, assay, chrom)
-            if not bw_path:
-                print(f"  [警告] {assay.upper()} {sample}: 文件不存在")
-                continue
 
             track_dict = {
                 "file": bw_path,
@@ -374,38 +309,58 @@ def run_multi_gene_visualization(
             bw_track_idx += 1
             print(f"  [OK] {assay.upper()} {sample}")
 
-    if not hics:
-        print("错误: 没有有效的Hi-C文件")
-        if temp_gtf and Path(temp_gtf.name).exists():
-            os.unlink(temp_gtf.name)
-        return
-
+    if not gene_names:
+        raise ValueError("没有配置基因 GTF")
     output_dir = Path(kwargs.get("output_dir", OUTPUT_DIR))
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_prefix = str(
-        output_dir / f"MultiGene_{chrom}_{start}_{end}_{genes_str}_{comparison}"
-    )
-    print(f"  输出: {output_prefix}")
+    output_name = f"MultiGene_{chrom}_{start}_{end}_{genes_str}_{comparison}"
+    print(f"  输出: {output_dir / output_name}")
 
-    quick_plot_integrated(
-        hics=hics,
-        tracks=tracks,
-        region=GenomeRange(chrom, start, end),
-        output=output_prefix,
-        width_cm=kwargs.get("width", 6),
-        gap_cm=kwargs.get("gap", 0.1),
-        left_margin_cm=kwargs.get("left_margin", 1.0),
-        right_margin_cm=kwargs.get("right_margin", 2.0),
-        dpi=kwargs.get("dpi", 300),
-    )
+    with tempfile.TemporaryDirectory(dir=output_dir) as staging:
+        if len(gene_names) == 1:
+            gtf_path = get_gene_gtf_path(gene_names[0])
+            print(f"  [OK] GTF: {gene_names[0]}")
+        else:
+            gtf_path = str(Path(staging) / "genes.gtf")
+            merge_gtf_files(gene_names, gtf_path)
 
-    print(f"  完成: {output_prefix}.png")
+        # 第一条轨道紧邻 Hi-C 热图。
+        tracks.insert(0, {
+            "file": gtf_path,
+            "color": "#666666",
+            "name": None,
+            "height_cm": kwargs.get("gtf_height", 0.5) * min(len(gene_names), 7),
+            "gtf_style": "flybase",
+            "labels": True,
+            "fontsize": kwargs.get("fontsize", 5),
+            "color_utr": "blue",
+            "border_color": "black",
+            "color_backbone": "black",
+            "line_width": 1.0,
+        })
 
-    if temp_gtf and Path(temp_gtf.name).exists():
-        os.unlink(temp_gtf.name)
+        quick_plot_integrated(
+            hics=hics,
+            tracks=tracks,
+            region=GenomeRange(chrom, start, end),
+            output=str(Path(staging) / output_name),
+            width_cm=kwargs.get("width", 6),
+            gap_cm=kwargs.get("gap", 0.1),
+            left_margin_cm=kwargs.get("left_margin", 1.0),
+            right_margin_cm=kwargs.get("right_margin", 2.0),
+            dpi=kwargs.get("dpi", 300),
+        )
+        plots = [Path(staging) / f"{output_name}.{ext}" for ext in ("png", "svg")]
+        for plot in plots:
+            if not plot.is_file() or plot.stat().st_size == 0:
+                raise RuntimeError(f"缺少图像产物: {plot.name}")
+        for plot in plots:
+            plot.replace(output_dir / plot.name)
+
+    print(f"  完成: {output_dir / output_name}.png")
 
 
-if __name__ == "__main__":
+def main():
     GENES = [
         "TMEM94", "CASKIN2", "TSEN54", "LLGL2", "RECQL5", "SAP30BP",
         "ITGB4", "GALK1", "UNK", "UNC13D", "WBP2", "TRIM65", "FBF1",
@@ -415,8 +370,6 @@ if __name__ == "__main__":
     COMPARISON = "hiPSC_var--hiPSC_nor"
 
     output_dir = OUTPUT_DIR
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     print("=" * 60)
     print("7_3: 多基因多组学整合可视化(基于 7_1 + l_2)")
     print("=" * 60)
@@ -426,21 +379,30 @@ if __name__ == "__main__":
     print(f"输出目录: {output_dir}")
     print("=" * 60)
 
-    run_multi_gene_visualization(
-        gene_names=GENES,
-        comparison=COMPARISON,
-        region=REGION,
-        output_dir=str(output_dir),
-        width=6,
-        gap=0.1,
-        track_height=0.8,
-        gtf_height=0.5,
-        fontsize=5,
-        left_margin=1.0,
-        right_margin=2.0,
-        dpi=300,
-    )
+    try:
+        run_multi_gene_visualization(
+            gene_names=GENES,
+            comparison=COMPARISON,
+            region=REGION,
+            output_dir=str(output_dir),
+            width=6,
+            gap=0.1,
+            track_height=0.8,
+            gtf_height=0.5,
+            fontsize=5,
+            left_margin=1.0,
+            right_margin=2.0,
+            dpi=300,
+        )
+    except Exception as error:
+        print(f"可视化失败: {error}", file=sys.stderr)
+        return 1
 
     print("\n" + "=" * 60)
     print("完成!")
     print("=" * 60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

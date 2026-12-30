@@ -36,6 +36,14 @@ and skip `pip download`.
 )
 ```
 
+## HiCPeaks 0.3.9 with statsmodels 0.15 and SciPy
+
+The [wheel patch](../ci/patch_hicpeaks_wheel.py) verifies the upstream archive,
+imports `multipletests` from the public statsmodels module and requests float64
+contact matrices in pyHICCUPS and pyBHFDR. The original package license is
+included. For offline builds, put `hicpeaks-0.3.9-py3-none-any.whl` in the
+prepared source directory and skip the download in the installation guide.
+
 ## Verify installed wheels on Linux x86-64
 
 Use CPython 3.12 with `venv`, Git, GCC and G++, plus libcurl and zlib headers
@@ -57,7 +65,7 @@ python3.12 ci/check_compatibility.py ../cfizz-sources/cooltools-local --wheel-di
 
 The driver builds cfizz, cooltools, pairtools and pyBigWig wheels in a temporary
 environment with NumPy 2.5.5, Cython 3.3.0 and pysam 0.23.3. It prepares the
-patched Bioframe wheel and installs the same five wheels in separate NumPy
+patched Bioframe and HiCPeaks wheels and installs all six wheels in separate NumPy
 1.26.4 and 2.5.5 environments. Each run checks the dependencies and import
 locations and runs the cfizz tests, including the Hi-C and Micro-C preprocessing
 fixtures that start from a BAM file. The driver exports the wheels after both

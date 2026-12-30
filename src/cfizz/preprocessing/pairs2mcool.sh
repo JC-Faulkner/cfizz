@@ -1,26 +1,5 @@
 #!/bin/bash
-#
-# pairs2mcool.sh — 将 nodups.UU.pairs.gz 转为多分辨率 mcool + balance
-#
-# 流水线:cooler cload pairs -> cooler zoomify -> cooler balance(逐分辨率)
-#
-# 该脚本是 script/a_2_pairs2mcool_50_1_50_2.sh 的参数化版本:去除了
-# /mnt/wsl/... 路径与 50_1/50_2 硬编码的 if/else 拆分,改为 CLI flag 驱动,
-# 对任意样本列表通用。
-#
-# 用法示例:
-#   bash cfizz/preprocessing/pairs2mcool.sh \
-#       --samples sampleA sampleB \
-#       --output-root /path/to/1_2_pairs_result \
-#       --chrom-sizes /path/to/hg38.chrom.exceptYMetc.sorted.sizes \
-#       --base-resolution 1000 \
-#       --resolutions 5000,10000,25000,50000,100000,250000,500000,1000000 \
-#       --nproc 8 --max-parallel 2
-#
-# 输入文件约定:<output-root>/<sample_id>/pairtools/<sample_id>.nodups.UU.pairs.gz
-# 输出文件:      <output-root>/<sample_id>/<sample_id>_1000.cool
-#              <output-root>/<sample_id>/<sample_id>_1000.mcool(内含多分辨率)
-#
+# 将筛选后的 pairs 转换为逐层平衡的多分辨率 mcool。
 
 set -euo pipefail
 
@@ -30,7 +9,6 @@ RESOLUTIONS="5000,10000,25000,50000,100000,250000,500000,1000000"
 NPROC=8
 MAX_PARALLEL=1
 OVERWRITE=0
-NO_SKIP=0
 
 SAMPLES=()
 OUTPUT_ROOT=""
@@ -39,7 +17,7 @@ CHROM_SIZES=""
 # ==================== usage ====================
 usage() {
     cat <<'EOF'
-pairs2mcool.sh — pairs.gz -> 多分辨率 mcool + balance(参数化版本)
+pairs2mcool.sh — pairs.gz -> 多分辨率 mcool + balance
 
 用法:
     bash cfizz/preprocessing/pairs2mcool.sh --samples <S1> [S2 ...] \
@@ -111,7 +89,7 @@ parse_args() {
             --max-parallel=*)
                 MAX_PARALLEL="${1#*=}"; shift ;;
             --overwrite|--no-skip)
-                OVERWRITE=1; NO_SKIP=1; shift ;;
+                OVERWRITE=1; shift ;;
             -h|--help)
                 usage; exit 0 ;;
             *)
@@ -127,6 +105,19 @@ parse_args "$@"
 # ==================== 必填校验 ====================
 if [[ ${#SAMPLES[@]} -eq 0 ]]; then
     echo "错误: 必须通过 --samples 指定至少一个样本" >&2
+    exit 1
+fi
+for sample in "${SAMPLES[@]}"; do
+    case "$sample" in
+        ''|.|..|*/*|*$'\n'*) echo "错误: 无效样本 ID: $sample" >&2; exit 1 ;;
+    esac
+done
+if [[ -n "$(printf '%s\n' "${SAMPLES[@]}" | LC_ALL=C sort | LC_ALL=C uniq -d)" ]]; then
+    echo "错误: 样本 ID 不能重复" >&2
+    exit 1
+fi
+if [[ ! "$NPROC" =~ ^[1-9][0-9]*$ || ! "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+    echo "错误: --nproc 和 --max-parallel 必须是正整数" >&2
     exit 1
 fi
 if [[ -z "$OUTPUT_ROOT" ]]; then
@@ -145,6 +136,25 @@ if [[ ! -f "$CHROM_SIZES" ]]; then
 fi
 need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "错误: 未找到依赖命令: $1" >&2; exit 1; }; }
 need_cmd cooler
+need_cmd python
+
+# cooler balance --check 只验证列名。一次打开文件，核对各层实际收敛状态。
+check_weights() {
+    python - "$1" <<'PY'
+import sys
+import h5py
+import numpy as np
+
+with h5py.File(sys.argv[1], "r") as matrix:
+    for layer in matrix["resolutions"].values():
+        weights = layer.get("bins/weight")
+        if weights is None or not np.all(weights.attrs.get("converged", False)):
+            sys.exit(f"{layer.name} 缺少已收敛的权重")
+        values = weights[:]
+        if not np.any(np.isfinite(values) & (values > 0)):
+            sys.exit(f"{layer.name} 没有可用的平衡权重")
+PY
+}
 
 # ==================== 横幅 ====================
 echo "=== Hi-C 数据处理:pairs.gz -> mcool (balance) ==="
@@ -159,7 +169,7 @@ echo ""
 
 # 复用时，mcool 层级须与指定分辨率和 zoomify 保留的基础分辨率一致。
 mcool_matches_request() {
-    local mcool="$1" paths path resolution expected actual
+    local mcool="$1" paths resolution expected actual
     local positive_bp='[[:space:]]*\+?0*([1-9][0-9]*)[[:space:]]*'
     local -a requested layers
 
@@ -176,10 +186,7 @@ mcool_matches_request() {
     actual=$(LC_ALL=C sort <<< "$paths") || return 1
     [[ "$actual" == "$expected" ]] || return 1
 
-    # 旧版本可能在平衡所有分辨率之前留下 mcool 文件。
-    while IFS= read -r path; do
-        cooler balance --check "$path" >/dev/null || return 1
-    done <<< "$paths"
+    check_weights "$mcool"
 }
 
 # ==================== 单样本处理函数 ====================
@@ -242,8 +249,9 @@ process_sample() (
             return 1
         fi
         while IFS= read -r path; do
-            cooler balance --force --nproc "$NPROC" "$path"
+            cooler balance --force --convergence-policy error --nproc "$NPROC" "$path"
         done <<< "$paths"
+        check_weights "$staged_mcool"
 
         if (( rebuild_cool )); then
             mv -f -- "$cool_input" "$out_cool"

@@ -9,11 +9,10 @@ from dataclasses import dataclass
 from typing import Dict, Any, Optional, List, Union
 import logging
 import numpy as np
+from matplotlib import rc_context
+from cfizz.config import DEFAULT_PLOT_STYLE
 import matplotlib.pyplot as plt
 from pathlib import Path
-
-import matplotlib
-matplotlib.use('Agg')
 
 
 @dataclass
@@ -51,7 +50,7 @@ class TrackConfig:
     number_of_bins: int = 700
     summary_method: str = 'mean'
     plot_type: str = 'fill'  # 'fill' | 'line' | 'points'
-    line_width: float = 0  # Line width for 'line' plot type
+    line_width: float = 0.5
     min_value: Optional[float] = None
     max_value: Optional[float] = None
     labels: bool = True
@@ -61,10 +60,9 @@ class TrackConfig:
     # GTF-specific parameters (following pyGenomeTracks design)
     gtf_style: str = 'flybase'  # 'flybase' | 'UCSC' | 'tssarrow' | 'exonarrows'
     border_color: str = 'black'
-    color_utr: str = '#666666'  # UTR color (default blue, same as exon)
+    color_utr: str = '#666666'
     color_backbone: str = 'black'  # Backbone color
-    color_arrow: str = 'black'  # Arrow color
-    line_width: float = 0.5
+    color_arrow: str = 'black'
     height_utr: float = 1.0  # UTR height relative to coding region
     height_intron: float = 0.5  # Intron height relative to exon
     arrowhead_fraction: float = 0.004  # Fraction of region width for arrowhead
@@ -359,12 +357,12 @@ class SimpleTrack:
                 nBins=self.config.number_of_bins,
                 type=self.config.summary_method
             )
-            scores = np.array(scores_raw, dtype=float)
-        except Exception as e:
-            self.log.warning(f"Failed to read BigWig data: {e}")
-            return
+        except Exception as err:
+            raise RuntimeError(
+                f"Could not query BigWig {self.file_path} for {region}. {err}"
+            ) from err
 
-        scores = np.nan_to_num(scores, nan=0.0)
+        scores = np.nan_to_num(np.array(scores_raw, dtype=float), nan=0.0)
 
         # X轴坐标 - 使用相对坐标（0-1范围）避免极大数值问题
         x = np.linspace(0, 1, len(scores))
@@ -742,6 +740,7 @@ def calculate_track_layout(
     return axes_layout
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_bw_tracks(
     tracks: List[SimpleTrack],
     region: GenomeRange,
@@ -785,8 +784,6 @@ def plot_bw_tracks(
         width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     # 注意：matplotlib的figsize参数是英寸，需要转换
     cm_to_inch = 1 / 2.54
@@ -959,6 +956,7 @@ def add_gtf_legend(ax, fontsize=7, framealpha=0.8):
     )
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_gtf_tracks(
     tracks: List[SimpleTrack],
     region: GenomeRange,
@@ -1006,8 +1004,6 @@ def plot_gtf_tracks(
         width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
@@ -1095,6 +1091,7 @@ def plot_gtf_tracks(
         plt.show()
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_bed_tracks(
     tracks: List[SimpleTrack],
     region: GenomeRange,
@@ -1137,8 +1134,6 @@ def plot_bed_tracks(
         width = 5.0
     total_width_cm = width + left_margin + right_margin
 
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))
@@ -1228,6 +1223,7 @@ def plot_bed_tracks(
         plt.show()
 
 
+@rc_context(DEFAULT_PLOT_STYLE)
 def plot_mixed_tracks(
     tracks: List[SimpleTrack],
     region: GenomeRange,
@@ -1285,8 +1281,6 @@ def plot_mixed_tracks(
 
     total_width_cm = width + left_margin + right_margin
 
-    plt.rcParams['font.family'] = 'Arial'
-    plt.rcParams['font.size'] = 5
 
     cm_to_inch = 1 / 2.54
     fig = plt.figure(figsize=(total_width_cm * cm_to_inch, total_height_cm * cm_to_inch))

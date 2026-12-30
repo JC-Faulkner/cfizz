@@ -94,19 +94,15 @@ def compute_compartment_features(samples, output_dir, resolutions, fasta_path):
                 qc_path = os.path.join(
                     sample_outdir, f"compartment_qc.{sample_name}.{res_str}.tsv"
                 )
-                if os.path.exists(eig_path) and os.path.getsize(eig_path) > 0 \
-                   and os.path.exists(gc_path) and os.path.getsize(gc_path) > 0 \
-                   and os.path.exists(qc_path) and os.path.getsize(qc_path) > 0:
+                incomplete = [p for p in (eig_path, gc_path, qc_path)
+                              if not os.path.isfile(p) or os.path.getsize(p) == 0]
+                if not incomplete:
                     results.append((sample_name, resolution, res_str, 'success', elapsed))
                     print(f"  ✅ {sample_name} @ {res_str}: {elapsed:.1f}s "
                           f"({len(eig_df)} bins)")
                 else:
-                    missing = []
-                    if not os.path.exists(eig_path): missing.append(eig_path)
-                    if not os.path.exists(gc_path): missing.append(gc_path)
-                    if not os.path.exists(qc_path): missing.append(qc_path)
                     results.append((sample_name, resolution, res_str, 'partial', elapsed))
-                    print(f"  ⚠️ {sample_name} @ {res_str}: 缺失 {missing}")
+                    print(f"  ⚠️ {sample_name} @ {res_str}: 缺失或空文件 {incomplete}")
             except Exception as e:
                 elapsed = time.time() - start
                 results.append((sample_name, resolution, None, 'error', elapsed))
@@ -145,7 +141,7 @@ def compute_tad_features(samples, output_dir, resolution, windows):
             )
             elapsed = time.time() - start
 
-            # 验证产物(7 个文件:1 insulation + 3 boundaries + 3 tads)
+            # 验证 insulation 和每种窗口的 boundaries、tads 文件。
             mcool_basename = cooler_basename(mcool_path)
             expected_files = [
                 f"1_0.{mcool_basename}.{resolution}.insulation.tsv",
@@ -155,17 +151,18 @@ def compute_tad_features(samples, output_dir, resolution, windows):
                 expected_files.append(f"2_0.{mcool_basename}.{resolution}.{w_str}.boundaries.tsv")
                 expected_files.append(f"2_1.{mcool_basename}.{resolution}.{w_str}.tads.tsv")
 
-            missing = [f for f in expected_files
-                       if not os.path.exists(os.path.join(sample_outdir, f))]
+            paths = [os.path.join(sample_outdir, f) for f in expected_files]
+            incomplete = [p for p in paths
+                          if not os.path.isfile(p) or os.path.getsize(p) == 0]
 
-            if not missing:
+            if not incomplete:
                 n_tads_total = sum(len(tads_dict[w]) for w in windows)
                 results.append((sample_name, 'success', elapsed))
                 print(f"  ✅ {sample_name}: {elapsed:.1f}s, "
-                      f"共 {n_tads_total:,} TADs (3 windows)")
+                      f"共 {n_tads_total:,} TADs ({len(windows)} windows)")
             else:
                 results.append((sample_name, 'partial', elapsed))
-                print(f"  ⚠️ {sample_name}: 缺失 {missing}")
+                print(f"  ⚠️ {sample_name}: 缺失或空文件 {incomplete}")
         except Exception as e:
             elapsed = time.time() - start
             results.append((sample_name, 'error', elapsed))
@@ -204,9 +201,10 @@ def compute_loop_features(samples, output_dir, resolution, peak_widths, window_w
             )
             elapsed = time.time() - start
 
-            if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
+            # 没有检测到 loops 时，空文件也是有效产物。
+            if output_file and os.path.isfile(output_file):
                 with open(output_file) as f:
-                    n_loops = sum(1 for _ in f if _.strip())
+                    n_loops = sum(1 for line in f if line.strip())
                 results.append((sample_name, 'success', elapsed, n_loops))
                 print(f"  ✅ {sample_name}: {elapsed:.1f}s, {n_loops:,} loops")
             else:
@@ -264,10 +262,17 @@ def main():
     comp_success = sum(1 for r in comp_results if r[3] == 'success')
     tad_success = sum(1 for r in tad_results if r[1] == 'success')
     loop_success = sum(1 for r in loop_results if r[1] == 'success')
+    sample_count = len(SAMPLES)
+    comp_count = sample_count * len(COMPARTMENT_RESOLUTIONS)
+    succeeded = (
+        comp_success == len(comp_results) == comp_count
+        and tad_success == len(tad_results) == sample_count
+        and loop_success == len(loop_results) == sample_count
+    )
 
-    print(f"  Compartment: {comp_success}/{len(comp_results)} 成功")
-    print(f"  TAD:         {tad_success}/{len(tad_results)} 成功")
-    print(f"  Loop:        {loop_success}/{len(loop_results)} 成功")
+    print(f"  Compartment: {comp_success}/{comp_count} 成功")
+    print(f"  TAD:         {tad_success}/{sample_count} 成功")
+    print(f"  Loop:        {loop_success}/{sample_count} 成功")
     print(f"\n  总耗时: {total_elapsed:.1f}s")
     print(f"\n  产物结构:")
     print(f"    {OUTPUT_DIR}/1_computation/")
@@ -275,12 +280,13 @@ def main():
     print(f"      tad/{{hiPSC_nor, hiPSC_var}}/          # insulation + boundaries + tads")
     print(f"      loop/{{hiPSC_nor, hiPSC_var}}/         # loops.txt")
     print(f"\n💡 后续可视化需要 oe.npy 矩阵,目前未生成。")
-    print(f"   如需 oe.npy,运行 examples/5_2_primary_analysis_visualization.py (chrom=chr17, region=43.5M-43.7M)")
+    print("   运行 examples/5_2_primary_analysis_visualization.py 生成 chr17 O/E 矩阵。")
 
     print("\n" + "=" * 70)
-    print("✅ Done!")
+    print("✅ Done!" if succeeded else "❌ 分析未完成，请检查以上错误。")
     print("=" * 70)
+    return 0 if succeeded else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

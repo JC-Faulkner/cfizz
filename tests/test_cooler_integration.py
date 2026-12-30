@@ -201,16 +201,21 @@ def test_multi_oe_plot_honors_aggregation(contact_files, tmp_path, monkeypatch, 
         plt.close('all')
 
 
-def test_apa_accepts_raw_expected(contact_files, tmp_path, monkeypatch):
+@pytest.mark.parametrize('reverse_anchors', [False, True])
+def test_apa_accepts_raw_expected(contact_files, tmp_path, monkeypatch, reverse_anchors):
     import matplotlib.pyplot as plt
     from cfizz.viz import layout
     from cfizz.api.integrated.apa_pileup import compute_apa_oe_pileup_single
     clr = open_cooler(contact_files[0],100000)
+    with clr.open('r+') as group:
+        offset = group['indexes/bin1_offset'][10]
+        group['pixels/count'][offset + 15] = 1000
     expected = cooltools.expected_cis(clr,nproc=1,clr_weight_name=None)
     features = pd.DataFrame({'chrom1':['chr1'],'start1':[1000000],'end1':[1000001],
                              'chrom2':['chr1'],'start2':[2500000],'end2':[2500001]})
     path=tmp_path/'loops.bedpe'
-    features.to_csv(path,sep='\t',header=False,index=False)
+    bedpe = features.iloc[:, [3, 4, 5, 0, 1, 2]] if reverse_anchors else features
+    bedpe.to_csv(path,sep='\t',header=False,index=False)
     native=cooltools.pileup(clr,features,expected_df=expected,flank=300000,nproc=1,
                            clr_weight_name=None,expected_value_col='count.avg')
     captured=[]
@@ -339,12 +344,15 @@ def test_rectangular_apa_matches_direct_slices(contact_files, tmp_path, workers)
     np.testing.assert_array_equal(analyze_apa([snippets[0]], window=2)[0], snippets[0])
 
 
-def test_hiccups_script_on_injected_peaks(tmp_path):
+def test_hiccups_script_on_injected_peaks(tmp_path, monkeypatch):
     """The real optional executable must work with current statsmodels."""
     from pathlib import Path
     from cfizz.analyze.loop import process_loops
-    pytest.importorskip("hicpeaks")
+    peaks_package = pytest.importorskip("hicpeaks")
     pytest.importorskip("statsmodels")
+    if peaks_package.__version__ == "0.3.9+cfizz.1":
+        import hicpeaks.callers
+        monkeypatch.setenv("PYTHONWARNINGS", "error::FutureWarning")
     path = tmp_path / "peaks.cool"
     n, res = 300, 100000
     bins = pd.DataFrame(dict(chrom="chr1", start=np.arange(n)*res, end=(np.arange(n)+1)*res))
@@ -361,6 +369,26 @@ def test_hiccups_script_on_injected_peaks(tmp_path):
     rows = pd.read_csv(result, sep="\t", header=None)
     observed = set(zip(rows[1] // res, rows[4] // res))
     assert peaks.issubset(observed)
+
+
+@pytest.mark.filterwarnings("error::PendingDeprecationWarning")
+def test_ratio_colormap_uses_requested_missing_color():
+    from matplotlib.colors import LinearSegmentedColormap, to_rgba
+    from cfizz.viz import layout, plot_style
+
+    masked = np.ma.array([0.25], mask=[True])
+    for setup in (layout.setup_ratio_colormap, plot_style.setup_ratio_colormap):
+        default = setup()
+        assert isinstance(default, LinearSegmentedColormap)
+        assert default.name == "custom_coolwarm"
+        np.testing.assert_allclose(default(0.0), to_rgba("blue"))
+        np.testing.assert_allclose(default(masked)[0], to_rgba("#EEEEEE"))
+
+        custom = setup(["black", "yellow"], "#12345680", "test")
+        assert custom.name == "test"
+        np.testing.assert_allclose(custom(1.0), to_rgba("yellow"))
+        np.testing.assert_allclose(custom(masked)[0], to_rgba("#12345680"))
+        np.testing.assert_allclose(custom(np.nan), to_rgba("#12345680"))
 
 
 def test_saddle_group_and_cache_identity(contact_files, tmp_path, monkeypatch):
@@ -388,6 +416,63 @@ def test_saddle_group_and_cache_identity(contact_files, tmp_path, monkeypatch):
     assert not list(cache.glob("saddle-*.npz"))
 
 
+@pytest.mark.parametrize("valid_first_track", [False, True])
+def test_multi_saddle_reports_failed_samples(contact_files, tmp_path, valid_first_track):
+    from cfizz.api.integrated.saddle_plot import generate_multi_saddle
+
+    multi, root = contact_files
+    bins = open_cooler(root, 100000).bins()[:]
+    missing_e1 = tmp_path / "missing-e1.tsv"
+    bins.to_csv(missing_e1, sep="\t", index=False)
+    first_track = missing_e1
+    if valid_first_track:
+        first_track = tmp_path / "e1.tsv"
+        bins.assign(E1=np.linspace(-1, 1, len(bins))).to_csv(first_track, sep="\t", index=False)
+
+    output_prefix = tmp_path / "multi_saddle_plot"
+    png = output_prefix.with_suffix(".png")
+    svg = output_prefix.with_suffix(".svg")
+    png.write_bytes(b"existing PNG")
+    svg.write_bytes(b"existing SVG")
+    result = generate_multi_saddle(
+        [multi, root], [first_track, missing_e1], tmp_path, ["first", "second"],
+        cache_dir=tmp_path / "cache", n_bins=5, max_workers=1, nproc=1,
+    )
+
+    assert result["status"] == "error"
+    assert result["output_prefix"] == str(output_prefix)
+    assert [sample["sample_name"] for sample in result["results"]] == ["first", "second"]
+    assert result["results"][0]["status"] == ("success" if valid_first_track else "error")
+    assert result["results"][1]["status"] == "error"
+    assert "second" in result["error"]
+    assert result["results"][1]["error"] in result["error"]
+    if not valid_first_track:
+        assert "first" in result["error"]
+    assert png.read_bytes() == b"existing PNG"
+    assert svg.read_bytes() == b"existing SVG"
+
+
+@pytest.mark.parametrize("input_sizes", [(0, 0, 0), (2, 1, 1), (1, 2, 1), (1, 1, 2)])
+def test_multi_saddle_rejects_empty_or_mismatched_inputs(tmp_path, input_sizes):
+    from cfizz.api.integrated.saddle_plot import generate_multi_saddle
+
+    n_contacts, n_tracks, n_names = input_sizes
+    output_dir = tmp_path / "output"
+    cache_dir = tmp_path / "cache"
+    result = generate_multi_saddle(
+        ["contacts.cool"] * n_contacts, ["e1.tsv"] * n_tracks, output_dir,
+        ["sample"] * n_names, cache_dir=cache_dir, max_workers=1, nproc=1,
+    )
+
+    assert result["status"] == "error"
+    assert result["output_prefix"] == str(output_dir / "multi_saddle_plot")
+    assert result["results"] == []
+    for field, count in zip(("cool_files", "eigenvector_files", "sample_names"), input_sizes):
+        assert f"{field}={count}" in result["error"]
+    assert not output_dir.exists()
+    assert not cache_dir.exists()
+
+
 def test_single_raw_tad_plot_uses_unbalanced_counts(contact_files, monkeypatch, tmp_path):
     from cfizz.viz import pileup as api
     clr = open_cooler(contact_files[0], 100000)
@@ -413,6 +498,58 @@ def test_tad_uri_uses_same_names_as_file(contact_files, tmp_path):
         assert names["basename"] == "contacts"
         for file in (names["insulation_tsv"], names["boundaries_tsv"](125000)):
             assert (tmp_path / file).exists()
+
+
+@pytest.mark.parametrize('method', ['Otsu', 'Li'])
+def test_tad_threshold_and_window_exports_match_cooltools(tmp_path, method):
+    from cfizz.analyze.tad import extract_tads, identify_boundaries, process_tads
+    from cfizz.io import paths
+
+    resolution = 500
+    windows = [2000, 2500]
+    starts = np.arange(100) * resolution
+    bins = pd.DataFrame(dict(chrom='chr1', start=starts, end=starts + resolution, weight=1.0))
+    row, col = np.triu_indices(len(bins))
+    # Give block boundaries different insulation strengths and avoid tied valleys.
+    rng = np.random.default_rng(12)
+    count = (1000 / (1 + col - row) + rng.integers(0, 50, len(row))).astype(int)
+    crosses_boundary = row // 10 != col // 10
+    count[crosses_boundary] //= np.array([2, 3, 8, 4, 10])[row[crosses_boundary] // 10 % 5]
+    path = str(tmp_path / 'contacts.cool')
+    cooler.create_cooler(path, bins, pd.DataFrame(dict(bin1_id=row, bin2_id=col, count=count)))
+
+    native = cooltools.insulation(cooler.Cooler(path), windows, ignore_diags=2, threshold=method)
+    kwargs = {} if method == 'Otsu' else {'threshold_method': 'li'}
+    boundaries, tads = process_tads(path, resolution, windows, tmp_path, **kwargs)
+    files = paths.tad('contacts', tmp_path, resolution, windows)
+    saved_insulation = pd.read_csv(files['insulation_tsv'], sep='\t')
+    for window, label in zip(windows, ['2kb', '2500bp']):
+        flag = f'is_boundary_{window}'
+        pd.testing.assert_series_equal(saved_insulation[flag], native[flag].reset_index(drop=True))
+        called = native[native[flag]]
+        pd.testing.assert_frame_equal(boundaries[window], called)
+        fallback = identify_boundaries(native.drop(columns=flag), window, method)
+        pd.testing.assert_frame_equal(fallback, called.drop(columns=flag))
+        pd.testing.assert_frame_equal(tads[window], extract_tads(native, window))
+
+        for kind, result in [('boundaries', boundaries), ('tads', tads)]:
+            filename = files[f'{kind}_tsv'](window)
+            assert filename.endswith(f'.{label}.{kind}.tsv')
+            saved = pd.read_csv(filename, sep='\t')
+            coordinate_cols = ['chrom', 'start', 'end']
+            coordinates = result[window][coordinate_cols].reset_index(drop=True)
+            pd.testing.assert_frame_equal(
+                saved[coordinate_cols], coordinates, check_dtype=False, check_categorical=False,
+            )
+
+
+def test_tad_invalid_threshold_creates_no_exports(tmp_path):
+    from cfizz.analyze.tad import process_tads
+
+    output = tmp_path / 'results'
+    with pytest.raises(ValueError, match='threshold_method'):
+        process_tads('absent.cool', 500, [2500], output, threshold_method='unknown')
+    assert not output.exists()
 
 
 def test_trans_saddle_matches_cooltools(tmp_path):

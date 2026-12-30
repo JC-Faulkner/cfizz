@@ -25,7 +25,7 @@ import time
 
 import matplotlib
 matplotlib.use('Agg')
-from cfizz.io.paths import cooler_basename, loop as loop_paths
+from cfizz.io.paths import cooler_basename, loop as loop_paths, tad as tad_paths
 
 
 DEMO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demo")
@@ -51,9 +51,6 @@ SADDLE_VMAX = 1
 SADDLE_NPROC = 8
 
 
-TAD_PILEUP_CHROM = "chr17"
-TAD_PILEUP_START = 43_500_000
-TAD_PILEUP_END = 44_500_000
 TAD_PILEUP_RESOLUTION = 10_000
 TAD_PILEUP_WINDOW = 100_000
 TAD_PILEUP_FLANK = 300_000
@@ -62,17 +59,10 @@ TAD_PILEUP_DPI = 300
 TAD_PILEUP_NPROC = 8
 
 
-APA_CHROM = "chr17"
-APA_START = 43_500_000
-APA_END = 43_700_000
 APA_RESOLUTION = 10_000
 APA_WINDOW = 7
-APA_CORNER_SIZE = 5
-APA_MIN_DISTANCE = 20
-APA_VMIN = 0
-APA_VMAX = 0.01
 
-APA_OE_FLANK = 70_000          # = 7 bins @ 10kb resolution, 对应 APA_WINDOW
+APA_OE_FLANK = APA_WINDOW * APA_RESOLUTION
 APA_OE_NPROC = 8
 APA_OE_DPI = 300
 APA_OE_VMIN = 0.5              # obs/exp 中心 1 (linear 直接显示)
@@ -97,8 +87,14 @@ def compute_saddle(samples, output_dir, n_bins, vmin, vmax, nproc):
     COMP_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/compartment"
     from cfizz.io.paths import compartment as compartment_paths
 
-    HEATMAP_SIZE_SINGLE = 4.0
-    HEATMAP_SIZE_MULTI = 4.0
+    heatmap_size = 4.0
+    eigenvector_paths = {
+        sample_name: compartment_paths(
+            sample_name, f"{COMP_COMPUTATION_DIR}/{sample_name}",
+            SADDLE_CHROM, SADDLE_RESOLUTION,
+        )["eig_tsv"]
+        for sample_name in samples
+    }
 
     results = []
 
@@ -107,18 +103,11 @@ def compute_saddle(samples, output_dir, n_bins, vmin, vmax, nproc):
         os.makedirs(sample_outdir, exist_ok=True)
         start = time.time()
         try:
-            eigenvector_path = compartment_paths(
-                sample_name,
-                f"{COMP_COMPUTATION_DIR}/{sample_name}",
-                "chr17",
-                100_000,
-            )["eig_tsv"]
-            if not os.path.exists(eigenvector_path):
-                print(f"  ❌ {sample_name}: 5_1 eigenvector 缺失: {eigenvector_path}")
-                results.append((sample_name, 'error', 0))
-                continue
+            eigenvector_path = eigenvector_paths[sample_name]
+            if not os.path.isfile(eigenvector_path):
+                raise FileNotFoundError(f"5_1 eigenvector 缺失: {eigenvector_path}")
 
-            generate_single_saddle(
+            result = generate_single_saddle(
                 cool_file=mcool_path,
                 eigenvector_file=eigenvector_path,
                 output_dir=sample_outdir,
@@ -126,11 +115,13 @@ def compute_saddle(samples, output_dir, n_bins, vmin, vmax, nproc):
                 cache_dir=f"{sample_outdir}/cache",
                 n_bins=n_bins,
                 contact_type='cis',
-                heatmap_size=HEATMAP_SIZE_SINGLE,
+                heatmap_size=heatmap_size,
                 vmin=vmin,
                 vmax=vmax,
                 nproc=nproc,
             )
+            if result['status'] != 'success':
+                raise ValueError(result.get('error', result['status']))
             elapsed = time.time() - start
             results.append((sample_name, 'success', elapsed))
             print(f"  ✅ {sample_name}: {elapsed:.1f}s")
@@ -143,28 +134,20 @@ def compute_saddle(samples, output_dir, n_bins, vmin, vmax, nproc):
     os.makedirs(multi_outdir, exist_ok=True)
     start = time.time()
     try:
-        cool_files = list(samples.values())
-        eigenvector_files = [
-            compartment_paths(
-                sn, f"{COMP_COMPUTATION_DIR}/{sn}", "chr17", 100_000
-            )["eig_tsv"]
-            for sn in samples.keys()
-        ]
-        if not all(os.path.exists(ef) for ef in eigenvector_files):
-            missing = [ef for ef in eigenvector_files if not os.path.exists(ef)]
-            print(f"  ❌ multi: eigenvector 缺失 {missing}")
-            results.append(("multi", 'error', 0))
-            return results
+        eigenvector_files = list(eigenvector_paths.values())
+        missing = [path for path in eigenvector_files if not os.path.isfile(path)]
+        if missing:
+            raise FileNotFoundError(f"5_1 eigenvector 缺失: {missing}")
 
-        generate_multi_saddle(
-            cool_files=cool_files,
+        result = generate_multi_saddle(
+            cool_files=list(samples.values()),
             eigenvector_files=eigenvector_files,
             output_dir=multi_outdir,
-            sample_names=list(samples.keys()),
+            sample_names=list(samples),
             cache_dir=f"{multi_outdir}/cache",
             n_bins=n_bins,
             contact_type='cis',
-            heatmap_size=HEATMAP_SIZE_MULTI,
+            heatmap_size=heatmap_size,
             vmin=vmin,
             vmax=vmax,
             n_cols=len(samples),
@@ -172,6 +155,12 @@ def compute_saddle(samples, output_dir, n_bins, vmin, vmax, nproc):
             max_workers=2,
             nproc=nproc,
         )
+        if result['status'] != 'success':
+            raise ValueError(result.get('error', result['status']))
+        errors = [f"{row['sample_name']}: {row.get('error', row['status'])}"
+                  for row in result['results'] if row['status'] != 'success']
+        if errors:
+            raise ValueError(", ".join(errors))
         elapsed = time.time() - start
         results.append(("multi", 'success', elapsed))
         print(f"  ✅ multi: {elapsed:.1f}s")
@@ -193,17 +182,15 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
     from cfizz.viz.pileup import plot_multi_tad_boundary_pileup
     import pandas as pd
 
-    TAD_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/tad"
-
     results = []
+    valid_boundaries, valid_mcool, valid_names = [], [], []
 
     for sample_name, mcool_path in samples.items():
         sample_outdir = f"{output_dir}/tad_pileup/{sample_name}"
         os.makedirs(sample_outdir, exist_ok=True)
         start = time.time()
         try:
-            basename = cooler_basename(mcool_path)
-            boundaries_path = f"{TAD_COMPUTATION_DIR}/{sample_name}/2_0.{basename}.10000.100kb.boundaries.tsv"
+            boundaries_path = tad_boundaries_path(sample_name, mcool_path)
 
             if not os.path.exists(boundaries_path):
                 print(f"  ❌ {sample_name}: 5_1 boundaries 缺失: {boundaries_path}")
@@ -211,6 +198,9 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
                 continue
 
             boundaries = pd.read_csv(boundaries_path, sep='\t')
+            valid_boundaries.append(boundaries)
+            valid_mcool.append(mcool_path)
+            valid_names.append(sample_name)
 
             output_path = f"{sample_outdir}/{sample_name}_tad_pileup"
             plot_multi_tad_boundary_pileup(
@@ -219,7 +209,7 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
                 output_path=output_path,
                 sample_names=[sample_name],
                 flank=flank,
-                resolution=10000,
+                resolution=TAD_PILEUP_RESOLUTION,
                 dpi=dpi,
                 balance=True,
                 method='mean',
@@ -240,19 +230,6 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
     os.makedirs(multi_outdir, exist_ok=True)
     start = time.time()
     try:
-        valid_boundaries = []
-        valid_mcool = []
-        valid_names = []
-        for sample_name, mcool_path in samples.items():
-            basename = cooler_basename(mcool_path)
-            boundaries_path = f"{TAD_COMPUTATION_DIR}/{sample_name}/2_0.{basename}.10000.100kb.boundaries.tsv"
-            if not os.path.exists(boundaries_path):
-                continue
-            boundaries = pd.read_csv(boundaries_path, sep='\t')
-            valid_boundaries.append(boundaries)
-            valid_mcool.append(mcool_path)
-            valid_names.append(sample_name)
-
         if len(valid_boundaries) >= 2:
             output_path = f"{multi_outdir}/tad_pileup_multi"
             plot_multi_tad_boundary_pileup(
@@ -261,7 +238,7 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
                 output_path=output_path,
                 sample_names=valid_names,
                 flank=flank,
-                resolution=10000,
+                resolution=TAD_PILEUP_RESOLUTION,
                 dpi=dpi,
                 balance=True,
                 method='mean',
@@ -284,6 +261,14 @@ def compute_tad_pileup(samples, output_dir, flank, top_n, dpi):
     return results
 
 
+def tad_boundaries_path(sample_name, mcool_path):
+    paths = tad_paths(
+        sample_name, f"{OUTPUT_DIR}/1_computation/tad/{sample_name}",
+        TAD_PILEUP_RESOLUTION, [TAD_PILEUP_WINDOW], mcool_path=mcool_path,
+    )
+    return paths['boundaries_tsv'](TAD_PILEUP_WINDOW)
+
+
 def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
     """
     TAD boundary pileup (O/E log2 风格)
@@ -303,15 +288,11 @@ def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
     from cfizz.viz.pileup import plot_multi_tad_boundary_pileup
     import pandas as pd
 
-    TAD_COMPUTATION_DIR = f"{OUTPUT_DIR}/1_computation/tad"
-    WINDOW_KB = f"{TAD_PILEUP_WINDOW // 1000}kb"
-
     results = []
 
     valid_mcools, valid_bd, valid_names = [], [], []
     for sample_name, mcool_path in samples.items():
-        basename = cooler_basename(mcool_path)
-        boundaries_path = f"{TAD_COMPUTATION_DIR}/{sample_name}/2_0.{basename}.10000.{WINDOW_KB}.boundaries.tsv"
+        boundaries_path = tad_boundaries_path(sample_name, mcool_path)
         if not os.path.exists(boundaries_path):
             print(f"  ❌ {sample_name}: 5_1 boundaries 缺失: {boundaries_path}")
             results.append((sample_name, 'error', 0))
@@ -328,7 +309,7 @@ def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
     p_start = time.time()
     samples_dict = dict(zip(valid_names, valid_mcools))
     expected_dfs = compute_expected_cis_per_sample(
-        samples_dict, resolution=10000, nproc=nproc, balance=True,
+        samples_dict, resolution=TAD_PILEUP_RESOLUTION, nproc=nproc, balance=True,
     )
     print(f"  ✓ P(s) 算完 {len(expected_dfs)} 个 sample ({time.time() - p_start:.1f}s)")
 
@@ -345,7 +326,7 @@ def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
                 output_path=output_path,
                 sample_names=[sample_name],
                 flank=flank,
-                resolution=10000,
+                resolution=TAD_PILEUP_RESOLUTION,
                 vmin=-1,
                 vmax=1,
                 cmap='coolwarm',
@@ -380,7 +361,7 @@ def compute_tad_oe_pileup(samples, output_dir, flank, top_n, dpi, nproc=8):
                 output_path=output_path,
                 sample_names=valid_names,
                 flank=flank,
-                resolution=10000,
+                resolution=TAD_PILEUP_RESOLUTION,
                 vmin=-1,
                 vmax=1,
                 cmap='coolwarm',
@@ -529,15 +510,15 @@ def compute_apa_oe_pileup(samples, output_dir, dpi, nproc=8):
 
 def main():
     print("=" * 70)
-    print("Example 5_3: Primary Analysis Pileup - 3 类累计分析")
+    print("Example 5_3: Primary Analysis Pileup - 4 类累计分析")
     print("=" * 70)
     print(f"  样本: {list(SAMPLES.keys())}")
     print(f"  输出: {PILEUP_DIR}/")
     print()
-    print("4 类累计分析, 12 个产物:")
+    print("4 类累计分析，共 12 张图。")
     print("  1. Saddle plot     (chr17, 100kb, n_bins=98)       3 个: hiPSC_var, hiPSC_nor, multi")
-    print("  2. TAD linear      (chr17:43.5-44.5M, 10kb, 100kb) 3 个: hiPSC_var, hiPSC_nor, multi")
-    print("  3. TAD O/E pileup  (chr17 全基因组 top1000, log2(obs/exp)) 3 个: hiPSC_var, hiPSC_nor, multi")
+    print("  2. TAD linear      (chr17 全染色体, 10kb, 100kb 窗口) 3 个: hiPSC_var, hiPSC_nor, multi")
+    print("  3. TAD O/E pileup  (chr17 全染色体 top1000, log2(obs/exp)) 3 个: hiPSC_var, hiPSC_nor, multi")
     print("  4. APA O/E pileup  (OE + median + linear, 推荐配置) 3 个: hiPSC_var, hiPSC_nor, multi")
     print()
     print("关键决策:")
@@ -549,52 +530,49 @@ def main():
     os.makedirs(PILEUP_DIR, exist_ok=True)
     overall_start = time.time()
 
-    print("=" * 70)
-    print("Step 1: Saddle plot")
-    print("=" * 70)
-    saddle_results = compute_saddle(
-        SAMPLES, PILEUP_DIR,
+    summaries = {}
+    expected = len(SAMPLES) + 1
+
+    def run_step(step, label, compute, *args, **kwargs):
+        print("\n" + "=" * 70)
+        print(f"Step {step}: {label}")
+        print("=" * 70)
+        try:
+            results = compute(SAMPLES, PILEUP_DIR, *args, **kwargs)
+        except Exception as e:
+            print(f"  ❌ {label}: {e}")
+            results = []
+        successes = sum(status == 'success' for _, status, _ in results)
+        summaries[label] = f"{successes}/{expected} 成功"
+        return successes == len(results) == expected
+
+    saddle_ok = run_step(
+        1, "Saddle", compute_saddle,
         SADDLE_N_BINS, SADDLE_VMIN, SADDLE_VMAX, SADDLE_NPROC,
     )
-
-    print("\n" + "=" * 70)
-    print("Step 2: TAD pileup (linear balance)")
-    print("=" * 70)
-    tad_results = compute_tad_pileup(
-        SAMPLES, PILEUP_DIR,
+    tad_ok = run_step(
+        2, "TAD linear", compute_tad_pileup,
         TAD_PILEUP_FLANK, TAD_PILEUP_TOP_N, TAD_PILEUP_DPI,
     )
-
-    print("\n" + "=" * 70)
-    print("Step 2.5: TAD O/E pileup (log2(obs/exp) + coolwarm)")
-    print("=" * 70)
-    tad_oe_results = compute_tad_oe_pileup(
-        SAMPLES, PILEUP_DIR,
+    tad_oe_ok = run_step(
+        3, "TAD O/E", compute_tad_oe_pileup,
         TAD_PILEUP_FLANK, TAD_PILEUP_TOP_N, TAD_PILEUP_DPI,
         nproc=TAD_PILEUP_NPROC,
     )
-
-    print("\n" + "=" * 70)
-    print("Step 3: APA O/E pileup (OE + median + linear)")
-    print("=" * 70)
-    apa_results = compute_apa_oe_pileup(
-        SAMPLES, PILEUP_DIR,
+    apa_ok = run_step(
+        4, "APA O/E", compute_apa_oe_pileup,
         dpi=APA_OE_DPI,
         nproc=APA_OE_NPROC,
     )
+    succeeded = saddle_ok and tad_ok and tad_oe_ok and apa_ok
 
     total_elapsed = time.time() - overall_start
     print("\n" + "=" * 70)
     print("Summary")
     print("=" * 70)
 
-    def count_success(results):
-        return sum(1 for r in results if r[1] == 'success')
-
-    print(f"  Saddle:      {count_success(saddle_results)}/{len(saddle_results)} 成功")
-    print(f"  TAD linear:  {count_success(tad_results)}/{len(tad_results)} 成功")
-    print(f"  TAD O/E:     {count_success(tad_oe_results)}/{len(tad_oe_results)} 成功")
-    print(f"  APA O/E:     {count_success(apa_results)}/{len(apa_results)} 成功 (OE + median + linear)")
+    for label, status in summaries.items():
+        print(f"  {label + ':':12} {status}")
     print(f"\n  总耗时: {total_elapsed:.1f}s")
     print(f"\n  产物结构:")
     print(f"    {PILEUP_DIR}/")
@@ -604,9 +582,10 @@ def main():
     print(f"      apa_oe/{{hiPSC_var, hiPSC_nor, multi}}/")
 
     print("\n" + "=" * 70)
-    print("✅ Done!")
+    print("✅ Done!" if succeeded else "❌ 累计分析未完成，请检查以上错误。")
     print("=" * 70)
+    return 0 if succeeded else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

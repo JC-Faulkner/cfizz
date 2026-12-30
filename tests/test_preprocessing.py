@@ -25,6 +25,7 @@ def make_bam(pysam, path, include_unmapped):
     cases = [
         ("minmax", 1000, 3000, (50, 600), (60, 60)),
         ("minmax_duplicate", 1000, 3000, (50, 600), (60, 60)),
+        ("zz_reversed", 4000, -3000, (600, 50), (60, 60)),
         ("maxmin", 2000, 3000, (600, 50), (60, 60)),
         ("short_first", 3000, 3000, (49, 100), (60, 60)),
         ("short_second", 4000, 3000, (100, 49), (60, 60)),
@@ -34,12 +35,17 @@ def make_bam(pysam, path, include_unmapped):
         ("near", 8000, 400, (100, 100), (60, 60)),
         ("hic_mapq", 9000, 3000, (100, 100), (60, 15)),
         ("low_mapq", 10000, 3000, (100, 100), (5, 60)),
+        ("trans_equal", 11000, 0, (100, 100), (60, 60)),
+        ("trans_low_mapq", 12000, 0, (100, 100), (60, 5)),
+        ("trans_short", 13000, 0, (49, 100), (60, 60)),
+        ("cis_500", 14000, 500, (100, 100), (60, 60)),
+        ("cis_2000", 15000, 2000, (100, 100), (60, 60)),
     ]
     if include_unmapped:
         cases.append(("unmapped", -1, 0, (100, 100), (0, 0)))
 
     expected = {}
-    header = {"HD": {"VN": "1.6"}, "SQ": [{"SN": "chr1", "LN": 20000}]}
+    header = {"HD": {"VN": "1.6"}, "SQ": [{"SN": c, "LN": 20000} for c in ("chr1", "chr2")]}
     with pysam.AlignmentFile(path, "wb", header=header) as bam:
         for name, start, distance, lengths, mapqs in cases:
             positions = (start, start + distance)
@@ -54,7 +60,9 @@ def make_bam(pysam, path, include_unmapped):
                 if position < 0:
                     read.flag |= 12
                 else:
-                    read.reference_id = read.next_reference_id = 0
+                    references = (0, int(name.startswith("trans_")))
+                    read.reference_id = references[mate]
+                    read.next_reference_id = references[1 - mate]
                     read.reference_start = position
                     read.next_reference_start = positions[1 - mate]
                     read.cigarstring = f"{length}M"
@@ -82,11 +90,11 @@ def check_outputs(directory, pysam, technology, expected):
         name: read_pairs(directory / f"sample.{name}.pairs.gz")[1]
         for name in ("nodups", "dups", "unmapped")
     }
-    duplicate_candidates = {"minmax", "minmax_duplicate"}
+    duplicate_candidates = {"minmax", "minmax_duplicate", "zz_reversed"}
     duplicates = set(groups["dups"])
     unique = set(groups["nodups"])
     unmapped = {"unmapped"} if ("unmapped", True) in expected else set()
-    assert len(duplicates) == 1
+    assert len(duplicates) == 2
     assert duplicates <= duplicate_candidates
     assert {row["pair_type"] for row in groups["dups"].values()} == {"DD"}
     assert unique == {name for name, _ in expected} - duplicates - unmapped
@@ -105,14 +113,16 @@ def check_outputs(directory, pysam, technology, expected):
     survivor = duplicate_candidates - duplicates
     if technology == "microc":
         assert {"read_len1", "read_len2"} <= set(selected_columns)
-        assert set(selected) == survivor | {"maxmin", "microc_distance"}
+        assert set(selected) == survivor | {"maxmin", "microc_distance", "cis_2000", "trans_equal"}
         for name, row in selected.items():
+            first = name != "zz_reversed"
             assert (int(row["read_len1"]), int(row["read_len2"])) == (
-                len(expected[name, True][0]), len(expected[name, False][0])
+                len(expected[name, first][0]), len(expected[name, not first][0])
             )
     else:
         assert set(selected) == survivor | {
-            "maxmin", "short_first", "short_second", "long_first", "long_second", "hic_mapq"
+            "maxmin", "short_first", "short_second", "long_first", "long_second", "hic_mapq",
+            "trans_equal", "trans_short",
         }
 
 
@@ -152,7 +162,7 @@ def test_preprocessing_from_bam(tmp_path, pysam, technology):
     reference = tmp_path / "reference"
     reference.with_suffix(".amb").touch()
     chrom_sizes = tmp_path / "chrom.sizes"
-    chrom_sizes.write_text("chr1\t20000\n")
+    chrom_sizes.write_text("chr1\t20000\nchr2\t20000\n")
     expected = make_bam(pysam, directory / "sample.bam", include_unmapped=technology == "microc")
 
     command = [
@@ -185,6 +195,19 @@ def test_preprocessing_from_bam(tmp_path, pysam, technology):
         timestamps = {path: path.stat().st_mtime_ns for path in directory.iterdir()}
         run_pipeline()
         assert {path: path.stat().st_mtime_ns for path in directory.iterdir()} == timestamps
+        selected = directory / "sample.nodups.UU.pairs.gz"
+        selected.write_bytes(selected.read_bytes()[:-8])
+        run_pipeline()
+        check_outputs(directory, pysam, technology, expected)
+        parsed = directory / "sample.pairs.gz"
+        with gzip.open(parsed, "rt") as handle:
+            legacy = handle.read().replace("#shape: upper triangle", "#shape: whole matrix")
+        with gzip.open(parsed, "wt") as handle:
+            handle.write(legacy)
+        run_pipeline()
+        with gzip.open(parsed, "rt") as handle:
+            assert "#shape: upper triangle" in handle.read()
+        check_outputs(directory, pysam, technology, expected)
 
 
 def test_pairs2mcool_rebuilds_changed_resolutions(tmp_path):
@@ -229,6 +252,13 @@ def test_pairs2mcool_rebuilds_changed_resolutions(tmp_path):
     run_pipeline("4000, +002000,2000,1000")
     assert {path: path.stat().st_mtime_ns for path in (base, multi)} == timestamps
 
+    import h5py
+    with h5py.File(multi, "r+") as h5:
+        h5["resolutions/2000/bins/weight"].attrs["converged"] = False
+    run_pipeline("2000,4000")
+    with h5py.File(multi) as h5:
+        assert h5["resolutions/2000/bins/weight"].attrs["converged"]
+
     run_pipeline("2000")
     check_layers({1000, 2000})
     assert base.stat().st_mtime_ns == timestamps[base]
@@ -241,3 +271,17 @@ def test_pairs2mcool_rebuilds_changed_resolutions(tmp_path):
     run_pipeline("B")
     check_layers({1000})
     assert base.stat().st_mtime_ns == timestamps[base]
+
+
+@pytest.mark.parametrize("script", [SCRIPT, PAIRS2MCOOL_SCRIPT])
+def test_preprocessing_rejects_colliding_outputs(script):
+    for args, expected in [
+        (["sample", "sample"], "不能重复"),
+        (["sample/.."], "无效样本"),
+        (["sample", "--max-parallel", "0"], "正整数"),
+    ]:
+        result = subprocess.run(
+            ["bash", str(script), "--samples", *args], capture_output=True, text=True, timeout=10
+        )
+        assert result.returncode != 0
+        assert expected in result.stderr

@@ -1,26 +1,13 @@
 # 为 cfizz 贡献代码
 
-> Chromosome Flow Integration with Zone-Terminal Visualization
-> 端到端 Hi-C 差异分析与区段末端可视化。
-
-感谢你关注 cfizz。本指南覆盖开发环境、代码与文档规范、示例编写和 Pull Request 流程。
-
 ## 快速开始
 
 ```bash
-git clone https://github.com/Cuixiaojian21/cfizz.git
+git clone https://github.com/JC-Faulkner/cfizz.git
 cd cfizz
-
-micromamba env create -f environment.yml
-micromamba activate cfizz
-
-pip install -r requirements.txt
-pip install -e ".[all]"
 ```
 
-`examples/` 下的脚本会把 `src/` 加入 `sys.path`，所以不安装也可以直接运行；日常开发建议执行 `pip install -e ".[all]"`。
-
-本地分支需要自建的 `cooltools==0.8.0`，请先安装该版本。使用 `tests/` 中的回归测试检查数值和接口，再运行相关示例检查图表。
+按[安装指南](README.zh-CN.md#安装)构建本地依赖并以可编辑模式安装 cfizz。测试命令和示例见[测试与验证](#测试与验证)。
 
 ## 设计原则
 
@@ -105,8 +92,7 @@ cfizz/
 ├── README.zh-CN.md         # 简体中文版
 ├── CONTRIBUTING.md         # 本文件英文版
 ├── CONTRIBUTING.zh-CN.md   # 本文件
-├── LICENSE
-└── LICENSE-MITNC
+└── LICENSE
 ```
 
 不要把包直接放在 `cfizz/`、`io/`、`analyze/` 等位置。包位于 `src/cfizz/`；仓库根目录只放项目文件。
@@ -179,7 +165,7 @@ cfizz/
 在当前环境安装 pytest 后，运行测试及相关示例。
 
 ```bash
-python -m pytest -q tests
+python -m pytest -q -W error tests
 python examples/5_0_distance_decay_comparison.py
 python examples/5_1_primary_analysis_template.py
 python examples/5_2_primary_analysis_visualization.py
@@ -230,15 +216,13 @@ Add SVG rasterization dpi control for quick_plot_integrated
 - 预期输出与实际输出；
 - traceback 或相关日志片段。
 
-Issue 地址：<https://github.com/Cuixiaojian21/cfizz/issues>。
-
 ## 社区
 
-- Issues：<https://github.com/Cuixiaojian21/cfizz/issues>
+- Issues：<https://github.com/JC-Faulkner/cfizz/issues>
 - 维护者：cfizz developers
 
 讨论请保持尊重和建设性。
 
 ## 许可证
 
-提交贡献即表示你同意贡献按 [MIT License](LICENSE) 授权。Junfan Chen 在本仓库新增的原创内容适用 [MITNC-1.0](LICENSE-MITNC)，详见 [README](README.zh-CN.md#许可证)。
+请保留[上游 MIT 许可](LICENSE)和[本分支的许可说明](LICENSE-MITNC)。

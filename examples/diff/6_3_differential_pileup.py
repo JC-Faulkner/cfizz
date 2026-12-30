@@ -21,22 +21,17 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import argparse
+import json
 import logging
+from tempfile import NamedTemporaryFile
 import time
-import warnings
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
-import numpy as np
 import pandas as pd
 
-warnings.filterwarnings('ignore')
-
-from cfizz.api.integrated.apa_pileup import (
-    plot_multi_apa_heatmap,
-    compute_apa_oe_pileup_multi,
-)
+from cfizz.api.integrated.apa_pileup import compute_apa_oe_pileup_multi
 from cfizz.viz.pileup import plot_multi_tad_boundary_pileup
 from cfizz.analyze.oe import compute_expected_cis_per_sample
 
@@ -51,9 +46,8 @@ SAMPLES = {
 }
 
 # 6_1 产物(只读)
-DIFF_ROOT = os.path.join(OUTPUT_DIR, "4_differential", "hiPSC_var--hiPSC_nor")
-
-VIZ_ROOT = f"{DIFF_ROOT}/viz"
+DIFF_ROOT = Path(OUTPUT_DIR) / "4_differential"
+COMPARISON = "hiPSC_var--hiPSC_nor"
 
 APA_RESOLUTION = 10_000
 APA_WINDOW = 7
@@ -105,9 +99,6 @@ def read_diff_loops(diff_root, comparison, diff_type, logger) -> pd.DataFrame:
         file = loops_dir / f'1_1_{c}_unique_loops.tsv'
     else:
         raise ValueError(f"diff_type must be 'gain' or 'lost', got {diff_type}")
-    if not file.exists():
-        logger.warning(f"loops 文件不存在: {file}")
-        return pd.DataFrame()
     df = pd.read_csv(file, sep=r'\s+', header=0)
     df = df[df['chrom1'] == 'chr17']
     logger.info(f"  {diff_type} loops: {len(df)} 个(chr17)")
@@ -130,10 +121,6 @@ def read_diff_tad_boundaries(diff_root, comparison, window_mult, diff_type, logg
     else:
         raise ValueError(f"diff_type must be 'gain' or 'lost', got {diff_type}")
 
-    if not file.exists():
-        logger.warning(f"TAD 文件不存在: {file}")
-        return pd.DataFrame()
-
     df = pd.read_csv(file, sep='\t')
     df = df[df['chrom'] == 'chr17']
     df = df[df['final_classification'] == 'Unique_boundary']
@@ -149,6 +136,18 @@ def _rename_for_pileup(boundaries_df: pd.DataFrame) -> pd.DataFrame:
     return boundaries_df.rename(
         columns={'sample1_start': 'start', 'sample1_end': 'end'}
     )[['chrom', 'start', 'end']].copy()
+
+
+def plot_file_times(output_prefix):
+    files = [Path(f"{output_prefix}.{ext}") for ext in ('png', 'svg')]
+    return {file: file.stat().st_mtime_ns for file in files if file.is_file()}
+
+
+def check_plot(output_prefix, before):
+    after = plot_file_times(output_prefix)
+    if len(after) != 2 or any(mtime == before.get(file) for file, mtime in after.items()):
+        raise RuntimeError(f"未生成预期的 PNG 和 SVG: {output_prefix}")
+    return next(iter(after))
 
 
 def plot_diff_loops_apa(loops_df, diff_type, comparison, output_dir, logger):
@@ -171,7 +170,7 @@ def plot_diff_loops_apa(loops_df, diff_type, comparison, output_dir, logger):
     logger.info(f"  画 {diff_type} APA (OE+median+linear): 2 sample 各自的 mcool + 同一份 {diff_type} loops")
 
     try:
-        from cfizz.api.integrated.apa_pileup import compute_apa_oe_pileup_multi
+        before = plot_file_times(output_prefix)
         logger.info(f"  → 算 per-sample P(s) DataFrame (nproc=8)...")
         t_p = time.time()
         sample_names = list(SAMPLES.keys())
@@ -198,11 +197,7 @@ def plot_diff_loops_apa(loops_df, diff_type, comparison, output_dir, logger):
             plot_size=4.0,
             dpi=3000,
         )
-        for ext in ['.png', '.svg']:
-            output_file = Path(f"{output_prefix}{ext}")
-            if output_file.exists():
-                return output_file
-        return None
+        return check_plot(output_prefix, before)
     except Exception as e:
         import traceback
         logger.warning(f"  {diff_type} APA 失败: {e}\n{traceback.format_exc()}")
@@ -231,6 +226,7 @@ def plot_diff_tad_pileup(boundaries_df, diff_type, window_mult, comparison, outp
     logger.info(f"  画 {diff_type} {window_mult}b TAD pileup: 2 sample + 同一份 diff boundaries (OE+log2 风格)")
 
     try:
+        before = plot_file_times(output_prefix)
         expected_dfs = compute_expected_cis_per_sample(
             {'hiPSC_var': SAMPLES['hiPSC_var'], 'hiPSC_nor': SAMPLES['hiPSC_nor']},
             resolution=TAD_PILEUP_RESOLUTION,
@@ -256,44 +252,51 @@ def plot_diff_tad_pileup(boundaries_df, diff_type, window_mult, comparison, outp
             cbar_label='log2(mean obs/exp)',
             expected_dfs=expected_dfs,
         )
-        for ext in ['.png', '.svg']:
-            output_file = Path(f"{output_prefix}{ext}")
-            if output_file.exists():
-                return output_file
-        return None
+        return check_plot(output_prefix, before)
     except Exception as e:
         import traceback
         logger.warning(f"  {diff_type} {window_mult}b TAD pileup 失败: {e}\n{traceback.format_exc()}")
         return None
 
 
-def main():
-    parser = argparse.ArgumentParser(description="hiPSC_var vs hiPSC_nor 差异 Pileup")
-    parser.add_argument('--diff_root', type=str, default=DIFF_ROOT)
-    parser.add_argument('--comparison', type=str, default='hiPSC_var--hiPSC_nor')
-    parser.add_argument('--output_root', type=str, default=VIZ_ROOT)
-    parser.add_argument('--diff_types', type=str, nargs='+', default=['gain', 'lost'])
-    parser.add_argument('--tad_window_mults', type=int, nargs='+', default=TAD_PILEUP_WINDOWS)
-    args = parser.parse_args()
+def pileup_result(feature_count, output, output_prefix, logger, loop_tsv=None):
+    files = [Path(f'{output_prefix}.{ext}') for ext in ('png', 'svg')]
+    if loop_tsv is not None:
+        files.append(loop_tsv)
+    if feature_count == 0:
+        logger.info(f"  跳过 {output_prefix.name}: 无差异特征")
+        previous_files = [str(file) for file in files if file.is_file()]
+        if previous_files:
+            logger.warning(f"  保留上次运行的文件（本次跳过）: {', '.join(previous_files)}")
+        return {'status': 'skipped_empty', 'feature_count': 0, 'outputs': []}
+    if output is None:
+        return {'status': 'failed', 'feature_count': feature_count, 'outputs': []}
+    return {
+        'status': 'written',
+        'feature_count': feature_count,
+        'outputs': [str(file.resolve()) for file in files],
+    }
 
-    Path(args.output_root).mkdir(parents=True, exist_ok=True)
-    logger = setup_logging(args.output_root)
 
-    print(f"\n{'='*70}")
-    print(f"差异 Pileup(Loops APA + TAD boundary pileup)")
-    print(f"比较组: {args.comparison}")
-    print(f"输入: {args.diff_root}")
-    print(f"输出: {args.output_root}")
-    print(f"{'='*70}")
-
+def run_pileups(args, diff_root, output_root, logger, results):
     logger.info("=" * 60)
     logger.info("1. Loops APA 差异 Pileup")
     logger.info("=" * 60)
     for diff_type in args.diff_types:
-        loops_df = read_diff_loops(args.diff_root, args.comparison, diff_type, logger)
-        outdir = Path(args.output_root) / 'loops_apa' / diff_type
-        outdir.mkdir(parents=True, exist_ok=True)
-        plot_diff_loops_apa(loops_df, diff_type, args.comparison, outdir, logger)
+        loops_df = read_diff_loops(diff_root, args.comparison, diff_type, logger)
+        outdir = output_root / 'loops_apa' / diff_type
+        output = None
+        if not loops_df.empty:
+            outdir.mkdir(parents=True, exist_ok=True)
+            output = plot_diff_loops_apa(loops_df, diff_type, args.comparison, outdir, logger)
+        results.append({
+            'analysis': 'loops_apa',
+            'diff_type': diff_type,
+            **pileup_result(
+                len(loops_df), output, outdir / f'loops_apa_{diff_type}', logger,
+                loop_tsv=outdir / f'{diff_type}_loops.tsv',
+            ),
+        })
 
     logger.info("=" * 60)
     logger.info("2. TAD boundary 差异 Pileup")
@@ -301,19 +304,75 @@ def main():
     for diff_type in args.diff_types:
         for window_mult in args.tad_window_mults:
             boundaries_df = read_diff_tad_boundaries(
-                args.diff_root, args.comparison, window_mult, diff_type, logger
+                diff_root, args.comparison, window_mult, diff_type, logger
             )
-            outdir = Path(args.output_root) / 'tad_pileup' / diff_type / f'{window_mult}b'
-            outdir.mkdir(parents=True, exist_ok=True)
-            plot_diff_tad_pileup(
-                boundaries_df, diff_type, window_mult, args.comparison, outdir, logger
-            )
+            outdir = output_root / 'tad_pileup' / diff_type / f'{window_mult}b'
+            output = None
+            if not boundaries_df.empty:
+                outdir.mkdir(parents=True, exist_ok=True)
+                output = plot_diff_tad_pileup(
+                    boundaries_df, diff_type, window_mult, args.comparison, outdir, logger
+                )
+            results.append({
+                'analysis': 'tad_pileup',
+                'diff_type': diff_type,
+                'window_mult': window_mult,
+                **pileup_result(
+                    len(boundaries_df), output, outdir / f'tad_pileup_{diff_type}_{window_mult}b', logger,
+                ),
+            })
+
+
+def main():
+    parser = argparse.ArgumentParser(description="hiPSC_var vs hiPSC_nor 差异 Pileup")
+    parser.add_argument('--diff_root', type=Path, help='6_1 比较组输出目录')
+    parser.add_argument('--comparison', type=str, default=COMPARISON)
+    parser.add_argument('--output_root', type=Path)
+    parser.add_argument('--diff_types', choices=['gain', 'lost'], nargs='+', default=['gain', 'lost'])
+    parser.add_argument('--tad_window_mults', type=int, nargs='+', default=TAD_PILEUP_WINDOWS)
+    args = parser.parse_args()
+
+    diff_root = args.diff_root or DIFF_ROOT / args.comparison
+    output_root = args.output_root or diff_root / 'viz'
+    output_root.mkdir(parents=True, exist_ok=True)
+    logger = setup_logging(output_root)
 
     print(f"\n{'='*70}")
-    print(f"✅ 差异 Pileup 完成!")
-    print(f"输出: {args.output_root}")
+    print(f"差异 Pileup(Loops APA + TAD boundary pileup)")
+    print(f"比较组: {args.comparison}")
+    print(f"输入: {diff_root}")
+    print(f"输出: {output_root}")
     print(f"{'='*70}")
+
+    results = []
+    success = False
+    report = output_root / '6_3_pileup_results.json'
+    try:
+        run_pileups(args, diff_root, output_root, logger, results)
+        success = all(result['status'] != 'failed' for result in results)
+    finally:
+        with NamedTemporaryFile(mode='w', encoding='utf-8', dir=output_root, delete=False) as file:
+            json.dump({
+                'comparison': args.comparison,
+                'input_directory': str(diff_root.resolve()),
+                'status': 'complete' if success else 'failed',
+                'results': results,
+            }, file, ensure_ascii=False, indent=2)
+            file.write('\n')
+        Path(file.name).replace(report)
+
+    skipped = sum(result['status'] == 'skipped_empty' for result in results)
+    print(f"\n{'='*70}")
+    print("✅ 差异 Pileup 完成!" if success else "❌ 部分差异 Pileup 失败")
+    print(f"跳过空分组: {skipped}/{len(results)}")
+    print(f"输出: {output_root}")
+    print(f"本次运行报告: {report}")
+    print(f"{'='*70}")
+    return 0 if success else 1
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        sys.exit(main())
+    except FileNotFoundError as exc:
+        sys.exit(f"缺少文件: {exc.filename or exc}")

@@ -11,28 +11,25 @@
 
 [English](README.md) | 简体中文
 
-> 简体中文版。英文主文档见 [README.md](README.md)。
-
 <p align="center">
   <img src="assets/figures/myc_multi_omics_h1_hffc6.svg" width="800" alt="cfizz MYC multi-omics figure">
 </p>
 
 <p align="center">
-  <b>案例展示（非内置 demo）</b><br>
+  <b>案例展示</b><br>
   H1-hESC vs HFFc6，<i>MYC</i> 位点（chr8:127.2–128.2 Mb，10 kb）。<br>
-  3000 dpi PNG（12,992 × 23,149 px）+ 矢量 SVG（2.9 MB，热图内嵌 2000 dpi 栅格）。
   <a href="assets/figures/myc_multi_omics_h1_hffc6_3000dpi.png">查看全分辨率 PNG（7 MB）</a>
 </p>
 
-cfizz 是一个面向染色质构象捕获（Hi-C/Micro-C）数据的 Python 库，覆盖从 FASTQ 预处理（`src/cfizz/preprocessing/`，可选参考实现）到出版级图表的完整分析链路。它提供十余种三维基因组分析中常用的出图范式、变化特征（altered feature）的快速检测、多组学整合可视化，并配套一个基于 LLM 的绘图 Agent（[cfizz-agent](https://github.com/peiheng-jia/cfizz-agent)），用于通过自然语言完成图表调整。
+cfizz 是用于分析和可视化染色质构象捕获（Hi-C/Micro-C）数据的 Python 库。
 
 ## 核心特性
 
-- **端到端流程**：从 FASTQ 开始，经 fastp / bwa-mem2 / pairtools / cooler 生成 `.mcool`，再完成 Compartment、TAD、Loop 计算、变化特征分析与出图。
+- **特征分析**：从 `.mcool` 计算 Compartment、TAD 和 Loop，也可从 [FASTQ 预处理](#上游预处理)开始。
 - **可视化范式**：内置十余种三维基因组常用图型（热图、多样本对比、Compartment、TAD、Loop、Saddle、APA、TAD pileup、距离衰减、多组学整合等），并提供出版级字体、物理尺寸（cm）与高 dpi 输出方案。
 - **变化特征检测**：对 Compartment、TAD 边界、Loop 做匹配与分类，快速定位样本之间发生改变的位置。
 - **多组学整合**：将 Hi-C 与 ATAC、ChIP-Seq/CUT&Tag、RNA-Seq 等 BigWig，以及 GTF/BED 注释放在同一坐标系中，便于查看变化特征附近的信号关联。
-- **基于 LLM 的绘图 Agent**：配套独立仓库 `cfizz-agent`，通过自然语言调整出图参数，降低分析和出图门槛。
+- **自然语言调图**可使用配套绘图工具。[cfizz-agent](https://github.com/peiheng-jia/cfizz-agent)
 
 ## 目录
 
@@ -61,12 +58,12 @@ cfizz 是一个面向染色质构象捕获（Hi-C/Micro-C）数据的 Python 库
 
 ## 安装
 
-推荐在 Linux 上用 Micromamba 或 Conda 安装本仓库版本。环境文件指定 **Python 3.12**、**NumPy 2.5.5** 和 **pysam 0.23.3**。请先准备 Git 和 C/C++ 编译器。
+在 Linux 上使用 Micromamba 或 Conda，并准备 Git 和 C/C++ 编译器。环境文件指定 **Python 3.12**、**NumPy 2.5.5**、**pysam 0.23.3** 和 **cooler 0.12.1**。
 
 ### 1. 创建 conda 环境
 
 ```bash
-# 在本地分支的仓库根目录执行
+# 在仓库根目录执行
 micromamba env create -f environment.yml
 micromamba activate cfizz
 ```
@@ -79,37 +76,37 @@ micromamba activate cfizz
 python ci/prepare_sources.py ../cfizz-sources
 python -m pip install --no-build-isolation --no-deps \
   ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
-python -m pip install -r requirements.txt
+python -m pip download --only-binary=:all: --no-deps --dest ../cfizz-sources hicpeaks==0.3.9
+python ci/patch_hicpeaks_wheel.py ../cfizz-sources/hicpeaks-0.3.9-py3-none-any.whl --output-dir ../cfizz-sources
+python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.1-py3-none-any.whl
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-第一条命令的输出目录必须尚未创建。请从上述目录安装 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0，以使用本仓库补丁。安装参数让构建过程使用当前环境中的 NumPy 和 pysam，并保留已安装的依赖。`requirements.txt` 补充 `hicpeaks`（提供 loop 检测所需的 `pyHICCUPS`）和绘图文字避让所需的 `adjustText`。
+为源码准备脚本指定尚未创建的输出目录。脚本会准备带补丁的 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0，构建时使用当前环境中的 NumPy 和 pysam。HiCPeaks 补丁使 Loop 检测兼容 statsmodels 0.15 和 SciPy。
 
 离线准备源码、修复 pandas 3 分组警告的 Bioframe 0.8.0 补丁，以及 NumPy 1.26.4 和 2.5.5 的 CI 检查方法见[兼容性指南](docs/compatibility.md)。
 
 ### 验证安装
 
 ```bash
-# cfizz 本体
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
 python -c "import cooler, cooltools, pairtools, pyBigWig"
 python -m pip check
 
 # Loop calling（5_1 需要）
-command -v pyHICCUPS && pyHICCUPS --version
+command -v pyHICCUPS
 ```
 
 ## 快速开始
 
-最短的端到端示例是 `5_0` 距离衰减：它只读两个 demo `.mcool`。
+在仓库根目录运行距离衰减示例。它读取两个随仓库提供的 `.mcool` 文件。
 
 ```bash
-cd cfizz
 python examples/5_0_distance_decay_comparison.py
 ```
 
-在 4 核机器上约 13 秒完成，产物位于：
+示例会生成以下文件。
 
 ```text
 demo/output/5_0_distance_decay_comparison/7_distance_decay/
@@ -126,20 +123,21 @@ demo/output/5_0_distance_decay_comparison/7_distance_decay/
 flowchart LR
     A["FASTQ"] -.->|可选：上游预处理| B["fastp + bwa-mem2<br/>pairtools + cooler"]
     B --> C[".mcool"]
+    C --> L["5_0 距离衰减"]
     C --> D["5_1 特征计算<br/>Compartment / TAD / Loop"]
     D --> E["5_2 可视化"]
     D --> F["5_3 累计分析"]
     D --> G["6_1 变化特征计算"]
     G --> H["6_2 变化特征可视化"]
+    E --> H
     G --> I["6_3 变化特征累计"]
     C --> J["7_x 多组学整合"]
-    D --> J
 ```
 
 编号约定：
 
 - **5_x**：常规分析（特征计算、可视化、累计分析）。
-- **6_x**：变化特征分析（altered-feature analysis；计算、可视化、累计分析）。代码和文件名中仍保留 `differential` / `diff` 命名，文档统一使用“变化特征”。
+- **6_x**：变化特征分析（计算、可视化、累计分析），脚本位于 `examples/diff/`。
 - **7_x**：Zone-Terminal 多组学整合。
 
 ## 示例
@@ -150,7 +148,7 @@ flowchart LR
 
 计算两个样本的 P(s) 距离衰减曲线，拟合并比较幂律指数 α。
 
-拟合采用 `P(s) = A × s^(−α)`。衰减曲线的 α 为正值，分段斜率为 −α。R² 在双对数空间计算。表中 `raw` 表示未平滑曲线，`balance` 决定输入信号。旧版 α 的符号和 R² 有误，请重新生成旧表。
+拟合采用 `P(s) = A × s^(−α)`。衰减曲线的 α 为正值，分段斜率为 −α。R² 在双对数空间计算。表中 `raw` 表示未平滑曲线，`balance` 决定输入信号。
 
 - **输入**：`demo/data/hiPSC_{var,nor}_chr17.mcool`
 - **关键参数**：10 kb 分辨率，最大距离 50 Mb，拟合窗口 0.2–5 Mb，`balance=False`，4 进程
@@ -172,7 +170,7 @@ python examples/5_0_distance_decay_comparison.py
 
 | 特征 | 分辨率 | 方法 | 主要产物 |
 |---|---|---|---|
-| Compartment | 100 kb | 整染色体特征分解 + GC 定向 + QC | `eigenvector.*.100k.tsv`、`gc_cov.100k.tsv`、`compartment_qc.*.tsv` |
+| Compartment | 100 kb | 整染色体特征分解 + GC 定向 + QC | `eigenvector.*.100k.tsv`、`eigenvalues.*.100k.tsv`、`gc_cov.100k.tsv`、`compartment_qc.*.100k.tsv`、`compartment_labels.*.100k.tsv`、`compartment_parameters.*.100k.json` |
 | TAD | 10 kb | insulation + Otsu 阈值 + 3 个窗口（50/100/500 kb） | `*.insulation.tsv`、`*.boundaries.tsv`、`*.tads.tsv` |
 | Loop | 10 kb | `pyHICCUPS` | `*.10k.loops.txt`（BEDPE 坐标列 + HiCCUPS 统计列） |
 
@@ -184,21 +182,7 @@ export CFIZZ_FASTA=/path/to/hg38.fa
 python examples/5_1_primary_analysis_template.py
 ```
 
-说明：
-
-- 本地默认使用 `view="chromosome"` 和 `eig_select="abs"`。如需按臂计算，设置 `view="arm"` 并提供匹配的 cytoBand 文件。可用 `CFIZZ_CYTOBAND` 指定路径。选择 `eig_select="positive"` 时，特征值、定向质量和标签随所选分量同步更新。
-- Loop 步骤需要 `pyHICCUPS`。
-- Hi-C 分析对 CPU、内存和磁盘要求较高，建议在服务器或计算节点上运行；示例中的 `NPROC=26` 可按机器调整。
-
-#### 从 FASTQ 开始（可选）
-
-如果手上只有 FASTQ，先用 `src/cfizz/preprocessing/` 完成上游：
-
-```text
-FASTQ → fastp → bwa-mem2 → pairtools → cooler → .mcool → 5_1
-```
-
-对应的脚本是 `fastq2pairs.sh`、`pairs2mcool.sh` 和 `stats.py`，参数与示例见 [`src/cfizz/preprocessing/README.zh-CN.md`](src/cfizz/preprocessing/README.zh-CN.md)。已有 `.mcool` 的可以跳过这一步。
+Compartment 默认使用 `view="chromosome"` 和 `eig_select="abs"`。按臂计算时，设置 `view="arm"` 并提供匹配的 cytoBand 注释。选择 `eig_select="positive"` 时，特征值、定向质量和标签随所选分量更新。[Compartment 参数与输出命名](docs/compartment_0.8.0.md)
 
 ### 5_2 常规分析可视化
 
@@ -344,13 +328,11 @@ python examples/5_3_primary_analysis_pileup.py
 
 ### 6_1 变化特征计算
 
-基于 5_1 产物，对两个样本做三类变化特征分析。核心思路是**临近匹配 + 阈值分类**，而不是同源匹配：
+基于 5_1 的产物，比较两个样本的三类特征。
 
 - **Compartment**：按 `chrom/start/end` 严格合并 → `Stable_A` / `Stable_B` / `A_to_B` / `B_to_A`
 - **TAD 边界**：KDTree 一维双向配对 → `Stable_boundary` / `Boundary_shift` / `Unique_boundary`
 - **Loop**：先按 HiCCUPS `q_product < 0.01` 预过滤，再做 KDTree 二维锚点对匹配 → `Stable` / `Unique`（`Unique` 对应样本特有，即 gain / lost）
-
-> 代码与文件名中仍保留 `differential` / `diff` 命名；本文档统一称为“变化特征”。
 
 产物目录：
 
@@ -444,7 +426,7 @@ python examples/diff/6_2_differential_visualization.py
 
 - **Loop APA**：同一份 `gain` 或 `lost` loops，分别在两个样本上做 O/E APA（median + linear）
 - **TAD pileup**：同一份 altered boundaries，分别在两个样本上做 O/E pileup（log2 + coolwarm），窗口 5b/10b/50b
-- **发布配置**：4 cm 单图宽、3000 dpi、APA 用 median + linear、TAD 用 log2 + coolwarm
+- **发布配置**：4 cm 单图宽、3000 dpi
 
 ```text
 4_differential/hiPSC_var--hiPSC_nor/viz/
@@ -524,23 +506,15 @@ python examples/integrated/7_3_multi_gene.py
 
 ## 案例展示
 
-README 顶部是一张来自真实数据的案例图，用于展示 cfizz 在完整数据上的效果。它**不是**内置 demo 的输出。
-
 - **数据**：H1-hESC vs HFFc6（4DN）
 - **位点**：chr8:127,235,000–128,243,000（*MYC* 区域，10 kb）
 - **内容**：两个样本的半三角 Hi-C、TAD 边界、Loop 弧线、7 个基因的 GTF、H1ESC enhancer BED、5 类组学 × 2 样本（CTCF / ATAC / H3K27ac / H3K4me3 / RNA）
 - **输出**：3000 dpi PNG（12,992 × 23,149 px，7.0 MB）+ 矢量 SVG（2.9 MB，热图内嵌 2000 dpi 栅格）；版式参数 `width_cm=8`，可按需调整
 - **Hi-C 数据 accession**：H1-hESC `4DNFI82R42AD`，HFFc6 `4DNFIAVXXO55`
-- **说明**：该图由配套手稿中的生产脚本生成；完整数据清单与复现说明将在论文投稿时补充
-
-内置 demo 使用的是 chr17 小数据（15 MB、覆盖度较浅、变化较弱），目的是让用户快速跑通流程，而不是展示生物学变化。两者在 README 中明确区分：
-
-- **Examples**：全部基于 demo，用户可以直接复现。
-- **Case study**：基于真实数据，用来说明工具在完整数据上的能力。
 
 ## Demo 数据
 
-`demo/data/` 共约 15 MB：
+内置 demo 包含约 15 MB 的 chr17 浅覆盖数据，可用于快速运行示例。
 
 ```text
 demo/data/
@@ -553,15 +527,9 @@ demo/data/
 └── hg38.cytoBand.ideo.txt.gz    # Compartment 按臂拆分
 ```
 
-demo 的定位：
-
-- 可以在工作站或 CI 中快速跑通全部示例；
-- 覆盖度较浅、变化较弱，不适合用来评估灵敏度或做生物学结论；
-- 需要真实数据效果时，请参考上方的案例展示。
-
 ## Demo 输出与完整运行顺序
 
-仓库提供 demo/data/ 下的输入文件和 assets/figures/ 下的文档插图。按下方顺序运行示例即可生成表格、矩阵和图片。Git 会忽略本地的 demo/output/ 目录。
+运行示例生成的表格、矩阵和图片位于 `demo/output/`。Git 会忽略这个目录。
 
 ```text
 demo/output/
@@ -596,7 +564,7 @@ python examples/5_3_primary_analysis_pileup.py
 # 5. 变化特征计算
 python examples/diff/6_1_differential_compute.py
 
-# 6. 变化特征可视化
+# 6. 变化特征可视化（使用 5_2 生成的 O/E 矩阵）
 python examples/diff/6_2_differential_visualization.py
 
 # 7. 变化特征累计
@@ -609,14 +577,6 @@ python examples/integrated/7_1_multi_omics_integrated.py
 python examples/integrated/7_2_log2_tracks.py
 python examples/integrated/7_3_multi_gene.py
 ```
-
-依赖关系：
-
-- `5_1` 是 `5_2`、`5_3`、`6_1` 的前置；`6_2` / `6_3` 依赖 `6_1`。
-- `6_2` 还依赖 5_2 生成的 O/E 矩阵；demo 中仅包含 chr17。
-- `5_1` 的 Compartment 推荐提供 FASTA；Loop 步骤需要 `pyHICCUPS`。
-- `7_x` 指本仓库的 `7_1` / `7_2` / `7_3`；它们只读 demo 数据，不依赖 5_1 产物。
-- `7_2` / `7_3` 为扩展示例，运行后分别生成到 `demo/output/7_2_log2_tracks/` 和 `demo/output/7_3_multi_gene/`。
 
 ## API 总览
 
@@ -639,7 +599,7 @@ python examples/integrated/7_3_multi_gene.py
 | `cfizz.utils` | 坐标与区间工具 | `calc_symmetric_range`、`calc_smart_union_range`、`calc_anchor_range`、`make_loop_region_id` |
 | `cfizz.preprocessing` | 可选的上游预处理 | `fastq2pairs.sh`、`pairs2mcool.sh`、`stats.py` |
 
-更多参数与默认值请参考函数 docstring；README 只保留常用参数，避免与代码版本脱节。
+完整参数和默认值见函数 docstring。
 
 ## 输入数据与参考文件
 
@@ -660,15 +620,7 @@ python examples/integrated/7_3_multi_gene.py
 
 ## 上游预处理
 
-`src/cfizz/preprocessing/` 提供 3 个参数化脚本，用于从 FASTQ 生成平衡 `.mcool`：
-
-| 脚本 | 输入 | 输出 |
-|---|---|---|
-| `fastq2pairs.sh` | R1/R2 FASTQ | `*.nodups.UU.pairs.gz` |
-| `pairs2mcool.sh` | filtered pairs | 多分辨率 `.mcool` |
-| `stats.py` | pairtools stats | 处理得率表 |
-
-这些脚本只是 fastp / bwa-mem2 / pairtools / cooler 的参数化包装，不是强制流程。已有 `.mcool` 的用户可以完全跳过。详细参数见 [`src/cfizz/preprocessing/README.zh-CN.md`](src/cfizz/preprocessing/README.zh-CN.md)。
+预处理脚本可从双端 FASTQ 生成平衡后的多分辨率 `.mcool`，并汇总处理得率。[预处理命令与参数](src/cfizz/preprocessing/README.zh-CN.md)
 
 ## 项目结构
 
@@ -708,8 +660,7 @@ cfizz/
 ├── README.zh-CN.md                 # 本文件
 ├── CONTRIBUTING.md                 # 英文版
 ├── CONTRIBUTING.zh-CN.md           # 中文版
-├── LICENSE
-└── LICENSE-MITNC
+└── LICENSE
 ```
 
 ## 常见问题
@@ -720,15 +671,7 @@ cfizz/
 
 **5_1 的 Loop 步骤失败？**
 
-Loop calling 依赖 `pyHICCUPS`。执行 `pip install hicpeaks` 后确认 `which pyHICCUPS` 有输出。只做 Compartment / TAD 时可以暂时注释 Loop 步骤。
-
-**Compartment 没有按臂拆分？**
-
-arm view 需要 cytoBandIdeo。源码运行或 editable 安装会尝试读取 `demo/data/hg38.cytoBand.ideo.txt.gz`；普通安装请设置 `CFIZZ_CYTOBAND`，否则会自动退回整染色体视图。
-
-**demo 的图看起来变化很弱？**
-
-这是有意为之：demo 只有 chr17、15 MB、覆盖度较浅，用于快速复现流程。真实数据效果见 [案例展示](#案例展示)。
+在当前环境执行 `command -v pyHICCUPS` 检查是否能找到该命令。若缺少命令，可按[安装说明](#安装)补齐依赖。只做 Compartment 和 TAD 时，可以跳过示例中的 Loop 步骤。
 
 **如何输出 3000 dpi 的出版级图？**
 
@@ -740,11 +683,6 @@ PNG 用 `dpi=3000`；物理尺寸用 `width_cm` / `height_cm` 控制。SVG 中�
 
 ## 引用、贡献与许可
 
-- **引用**：配套手稿准备中。当前可引用本仓库：`https://github.com/Cuixiaojian21/cfizz`。案例数据的完整 accession 清单将在论文投稿时补充。
-- **贡献**：开发环境、代码风格、示例规范与 PR 流程见 [`CONTRIBUTING.zh-CN.md`](CONTRIBUTING.zh-CN.md)。
-- [本分支的许可证](#许可证)
-
-## 许可证
-
-- [上游 cfizz](https://github.com/Cuixiaojian21/cfizz/tree/b2e556ef41efe64f75426a813beb8cce218765cb) 的代码和文档继续适用 [MIT 许可证](LICENSE)。
-- 自本次许可更新起，Junfan Chen 在本仓库新增的原创内容适用 [MITNC-1.0 许可证](LICENSE-MITNC)。此前按 MIT 许可证发布的版本仍可按原条款使用。
+- 引用[上游项目](https://github.com/Cuixiaojian21/cfizz)时，请同时注明[本分支](https://github.com/JC-Faulkner/cfizz)的提交号。
+- 开发环境、代码风格、示例规范和 PR 流程见贡献指南。[CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)
+- 上游代码沿用 [MIT](LICENSE)。Junfan Chen 的新增和修改适用 [MITNC-1.0](LICENSE-MITNC)，既有发布保留原许可。

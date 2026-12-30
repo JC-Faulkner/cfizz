@@ -4904,26 +4904,76 @@ index e433ff7..cb43647 100644
 +        timeout=60,
      )
 +    assert result.returncode == 0, result.stderr
+diff --git a/cooltools/cli/genome.py b/cooltools/cli/genome.py
+index 54f0a3c..668fbae 100644
+--- a/cooltools/cli/genome.py
++++ b/cooltools/cli/genome.py
+@@ -3,6 +3,14 @@ import click
+ from . import cli
+ 
+ 
++def _read_bins(path):
++    import pandas as pd
++
++    # Keep identifier strings verbatim while still treating empty cells as missing.
++    identifiers = dict.fromkeys(("chrom", "name"), lambda value: value or None)
++    return pd.read_table(path, converters=identifiers)
++
++
+ @cli.group()
+ def genome():
+     """
+@@ -62,11 +70,10 @@ def digest(chromsizes_path, fasta_path, enzyme_name):
+ @click.option("--mapped-only", is_flag=True, default=True)
+ def gc(bins_path, fasta_path, mapped_only):
+     import bioframe
+-    import pandas as pd
+ 
+     if bins_path == "-":
+         bins_path = sys.stdin
+-    bins = pd.read_table(bins_path)
++    bins = _read_bins(bins_path)
+     chromosomes = bins["chrom"].unique()
+     fasta_records = bioframe.load_fasta(fasta_path, engine="pyfaidx", as_raw=True)
+     if any(chrom not in fasta_records.keys() for chrom in chromosomes):
+@@ -89,8 +96,7 @@ def genecov(bins_path, db):
+     The gene locations will be automatically downloaded from teh UCSC goldenPath.
+     """
+     import bioframe
+-    import pandas as pd
+ 
+-    bins = pd.read_table(bins_path)
++    bins = _read_bins(bins_path)
+     bins = bioframe.frac_gene_coverage(bins, db)
+     print(bins.to_csv(sep="\t", index=False))
 diff --git a/cooltools/cli/rearrange.py b/cooltools/cli/rearrange.py
-index d6f88a2..6d2c8cc 100644
+index d6f88a2..967a3f9 100644
 --- a/cooltools/cli/rearrange.py
 +++ b/cooltools/cli/rearrange.py
-@@ -4,7 +4,28 @@ import pandas as pd
+@@ -4,7 +4,36 @@ import pandas as pd
  
  from .. import api
  from . import cli
 -from .util import sniff_for_header
 +
 +
-+def _read_view(path):
++def _read_view(path, new_chrom_col=None, orientation_col=None):
 +    default_names = ["chrom", "start", "end", "name", "new_chrom", "strand"]
++    text_columns = {"chrom", "name", "new_chrom", "strand", new_chrom_col, orientation_col}
++    text_columns.difference_update({None, "start", "end"})
 +    try:
 +        with open(path, "rb") as source:
 +            first_row = pd.read_table(source, header=None, nrows=1, dtype=str).iloc[0]
 +            # A header names the required viewframe columns, even for one region.
 +            has_header = set(default_names[:4]).issubset(first_row)
 +            source.seek(0)
-+            view_df = pd.read_table(source, names=None if has_header else default_names)
++            view_df = pd.read_table(
++                source,
++                names=None if has_header else default_names,
++                dtype=dict.fromkeys(text_columns, str),
++                keep_default_na=False,
++                na_values=[""],
++            )
 +    except pd.errors.EmptyDataError as err:
 +        raise click.ClickException("The view file contains no regions.") from err
 +    except pd.errors.ParserError as err:
@@ -4938,7 +4988,7 @@ index d6f88a2..6d2c8cc 100644
  
  
  @cli.command()
-@@ -29,8 +50,8 @@ from .util import sniff_for_header
+@@ -29,8 +58,8 @@ from .util import sniff_for_header
  )
  @click.option(
      "--orientation-col",
@@ -4949,7 +4999,7 @@ index d6f88a2..6d2c8cc 100644
      " all are forward oriented",
      default=None,
      type=str,
-@@ -72,16 +93,16 @@ def rearrange(
+@@ -72,16 +101,16 @@ def rearrange(
          coordinates followed by the region name), with potential additional columns.
          Using --new-chrom-col and --orientation-col you can specify the new chromosome
          names and whether to invert each region (optional).
@@ -4970,7 +5020,7 @@ index d6f88a2..6d2c8cc 100644
          all are forward oriented.
      assembly : str
          The name of the assembly for the new cooler. If None, uses the same as in the
-@@ -92,18 +113,7 @@ def rearrange(
+@@ -92,18 +121,7 @@ def rearrange(
          (w)rite or (a)ppend to the output file (default: w)
      """
      clr = cooler.Cooler(in_path)
@@ -4986,11 +5036,11 @@ index d6f88a2..6d2c8cc 100644
 -        names = view_df.columns
 -    # If additinal column names not provided, set them to defaults
 -    # If additional columns are not in the view, raise
-+    view_df = _read_view(view)
++    view_df = _read_view(view, new_chrom_col, orientation_col)
      if new_chrom_col is None:
          new_chrom_col = "new_chrom"
      elif new_chrom_col not in view_df.columns:
-@@ -113,11 +123,12 @@ def rearrange(
+@@ -113,11 +131,12 @@ def rearrange(
      elif orientation_col not in view_df.columns:
          raise ValueError(f"Orientation col {orientation_col} not found in view columns")
  
@@ -5008,8 +5058,87 @@ index d6f88a2..6d2c8cc 100644
      api.rearrange.rearrange_cooler(
          clr,
          view_df,
+diff --git a/tests/test_genome_identifiers.py b/tests/test_genome_identifiers.py
+new file mode 100644
+index 0000000..1eeee6f
+--- /dev/null
++++ b/tests/test_genome_identifiers.py
+@@ -0,0 +1,73 @@
++import csv
++from unittest.mock import patch
++
++import pandas as pd
++import pytest
++from bioframe.io.resources import UCSCClient
++from click.testing import CliRunner
++
++from cooltools.cli import cli
++
++
++BINS = (
++    "chrom\tstart\tend\tname\tscore\n",
++    "01\t1\t5\t001\t0.5\n",
++    "1\t1\t5\t\t\n",
++    "NA\t1\t5\tNULL\t2.25\n",
++    "NULL\t1\t5\tNA\t3.5\n",
++)
++
++
++@pytest.mark.parametrize("from_stdin", [False, True], ids=["file", "stdin"])
++@pytest.mark.parametrize("n_bins", [2, 4], ids=["numeric", "with-na-tokens"])
++def test_gc_preserves_identifiers(tmp_path, from_stdin, n_bins):
++    bins = "".join(BINS[: n_bins + 1])
++    bins_path = tmp_path / "bins.tsv"
++    if not from_stdin:
++        bins_path.write_text(bins)
++
++    # The intervals omit the first and last base of each sequence.
++    sequences = {"01": "AGCGCA", "1": "GATATG", "NA": "TACGAT", "NULL": "TGCCAT"}
++    with patch("bioframe.load_fasta", return_value=sequences):
++        result = CliRunner().invoke(
++            cli,
++            ["genome", "gc", "-" if from_stdin else str(bins_path), "test.fa"],
++            input=bins if from_stdin else None,
++            catch_exceptions=False,
++        )
++
++    assert result.exit_code == 0, result.output
++    rows = list(csv.DictReader(result.stdout.splitlines(), delimiter="\t"))
++    columns = ("chrom", "start", "end", "name", "score")
++    assert [tuple(row[column] for column in columns) for row in rows] == [
++        tuple(row.rstrip("\n").split("\t")) for row in BINS[1 : n_bins + 1]
++    ]
++    assert [float(row["GC"]) for row in rows] == [1.0, 0.0, 0.5, 0.75][:n_bins]
++
++
++def test_genecov_preserves_identifiers(tmp_path):
++    bins_path = tmp_path / "bins.tsv"
++    bins_path.write_text("".join(BINS))
++    mrna = pd.DataFrame(
++        {
++            "tName": ["01", "01", "1", "NA"],
++            "tStart": [1, 2, 0, 2],
++            "tEnd": [3, 4, 3, 3],
++        }
++    )
++    with patch.object(UCSCClient, "fetch_mrna", return_value=mrna) as fetch:
++        result = CliRunner().invoke(
++            cli, ["genome", "genecov", str(bins_path), "hg38"], catch_exceptions=False
++        )
++
++    fetch.assert_called_once_with()
++    assert result.exit_code == 0, result.output
++    rows = list(csv.DictReader(result.stdout.splitlines(), delimiter="\t"))
++    assert [(row["chrom"], row["name"]) for row in rows] == [
++        ("01", "001"),
++        ("1", ""),
++        ("NA", "NULL"),
++        ("NULL", "NA"),
++    ]
++    assert [int(row["coverage"]) for row in rows] == [3, 2, 1, 0]
++    assert [int(row["count"]) for row in rows] == [2, 1, 1, 0]
 diff --git a/tests/test_rearrange_cooler.py b/tests/test_rearrange_cooler.py
-index dc50f57..c2c9983 100644
+index dc50f57..5dc0e9d 100644
 --- a/tests/test_rearrange_cooler.py
 +++ b/tests/test_rearrange_cooler.py
 @@ -3,8 +3,12 @@ import bioframe
@@ -5025,17 +5154,18 @@ index dc50f57..c2c9983 100644
  from pandas.testing import assert_frame_equal
  
  
-@@ -136,3 +140,92 @@ def test_rearrange_cooler(request):
+@@ -136,3 +140,159 @@ def test_rearrange_cooler(request):
          ::-1, :
      ]
      assert np.array_equal(old_trans_m, reordered_inverted_trans_m, equal_nan=True)
 +
 +
 +@pytest.fixture
-+def rearrange_cli_cooler(tmp_path):
++def rearrange_cli_cooler(tmp_path, request):
 +    path = str(tmp_path / "input.cool")
++    chrom = getattr(request, "param", "chr1")
 +    bins = pd.DataFrame(
-+        {"chrom": "chr1", "start": np.arange(0, 40, 10), "end": np.arange(10, 50, 10)}
++        {"chrom": chrom, "start": np.arange(0, 40, 10), "end": np.arange(10, 50, 10)}
 +    )
 +    bin1, bin2 = np.triu_indices(len(bins))
 +    pixels = pd.DataFrame(
@@ -5077,11 +5207,64 @@ index dc50f57..c2c9983 100644
 +    )
 +
 +
-+def test_rearrange_cli_custom_columns(tmp_path, rearrange_cli_cooler):
++@pytest.mark.parametrize("rearrange_cli_cooler", ["1", "01", "NA"], indirect=True)
++@pytest.mark.parametrize("header", [False, True])
++def test_rearrange_cli_preserves_input_chrom_and_region_names(
++    tmp_path, rearrange_cli_cooler, header
++):
++    chrom = rearrange_cli_cooler.chromnames[0]
++    view = tmp_path / "view.tsv"
++    view_header = "chrom\tstart\tend\tname\n" if header else ""
++    view.write_text(view_header + f"{chrom}\t20\t40\t01\n{chrom}\t0\t20\t1\n")
++    output = str(tmp_path / "output.cool")
++    result = CliRunner().invoke(
++        cli, ["rearrange", rearrange_cli_cooler.uri, output, "--view", str(view)],
++        catch_exceptions=False,
++    )
++    assert result.exit_code == 0, result.output
++    rearranged = cooler.Cooler(output)
++    assert rearranged.chromnames == [chrom]
++    order = [2, 3, 0, 1]
++    original = rearrange_cli_cooler.matrix(balance=False)[:]
++    np.testing.assert_array_equal(
++        rearranged.matrix(balance=False)[:], original[np.ix_(order, order)]
++    )
++
++
++@pytest.mark.parametrize("new_chroms", [("01", "1"), ("NA", "NULL"), ("01", "")])
++@pytest.mark.parametrize("header", [False, True])
++def test_rearrange_cli_preserves_output_chrom_names(
++    tmp_path, rearrange_cli_cooler, header, new_chroms
++):
++    left_chrom, right_chrom = new_chroms
++    view = tmp_path / "view.tsv"
++    view_header = "chrom\tstart\tend\tname\tnew_chrom\tstrand\n" if header else ""
++    view.write_text(
++        view_header
++        + f"chr1\t0\t20\tleft\t{left_chrom}\t-\n"
++        + f"chr1\t20\t40\tright\t{right_chrom}\t\n"
++    )
++    output = str(tmp_path / "output.cool")
++    result = CliRunner().invoke(
++        cli, ["rearrange", rearrange_cli_cooler.uri, output, "--view", str(view)],
++        catch_exceptions=False,
++    )
++    assert result.exit_code == 0, result.output
++    rearranged = cooler.Cooler(output)
++    assert rearranged.chromnames == [left_chrom, right_chrom or "chr1"]
++    order = [1, 0, 2, 3]
++    original = rearrange_cli_cooler.matrix(balance=False)[:]
++    np.testing.assert_array_equal(
++        rearranged.matrix(balance=False)[:], original[np.ix_(order, order)]
++    )
++
++
++@pytest.mark.parametrize("new_chrom", ["01", "NULL"])
++def test_rearrange_cli_custom_columns(tmp_path, rearrange_cli_cooler, new_chrom):
 +    view = tmp_path / "view.tsv"
 +    view.write_text(
 +        "name\tend\tdirection\tchrom\tstart\tcontig\tnote\n"
-+        "left\t20\t-\tchr1\t0\treversed\tfirst\n"
++        f"left\t20\t-\tchr1\t0\t{new_chrom}\tfirst\n"
 +        "right\t40\t\tchr1\t20\t\tsecond\n"
 +    )
 +    output = str(tmp_path / "output.cool")
@@ -5093,7 +5276,7 @@ index dc50f57..c2c9983 100644
 +    )
 +    assert result.exit_code == 0, result.output
 +    rearranged = cooler.Cooler(output)
-+    assert rearranged.chromnames == ["reversed", "chr1"]
++    assert rearranged.chromnames == [new_chrom, "chr1"]
 +    order = [1, 0, 2, 3]
 +    original = rearrange_cli_cooler.matrix(balance=False)[:]
 +    np.testing.assert_array_equal(
@@ -5117,4 +5300,17 @@ index dc50f57..c2c9983 100644
 +    )
 +    assert result.exit_code == 1, result.output
 +    assert "more fields than the view columns" in result.output
++    assert not output.exists()
++
++
++def test_rearrange_cli_rejects_fractional_coordinates(tmp_path, rearrange_cli_cooler):
++    view = tmp_path / "view.tsv"
++    view.write_text("chr1\t0.5\t40\t01\n")
++    output = tmp_path / "output.cool"
++    result = CliRunner().invoke(
++        cli, ["rearrange", rearrange_cli_cooler.uri, str(output), "--view", str(view)]
++    )
++    assert result.exit_code == 1, result.output
++    assert isinstance(result.exception, ValueError)
++    assert "view_df is not a valid viewframe" in str(result.exception)
 +    assert not output.exists()

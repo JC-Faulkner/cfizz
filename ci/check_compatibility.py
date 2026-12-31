@@ -102,6 +102,7 @@ assert shutil.which("samtools"), "samtools is required for BAM tests"
         sources = work / "sources"
         run(python, *pytest_args,
             sources / "cooltools/tests/test_eigs_trans_seed.py",
+            sources / "cooltools/tests/test_numeric_contracts.py",
             sources / "bioframe/tests/test_cfizz_grouping.py",
             sources / "pairtools/tests",
             sources / "pyBigWig/pyBigWigTest/test.py",

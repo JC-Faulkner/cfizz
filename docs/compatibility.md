@@ -71,8 +71,9 @@ and Hatchling 1.33.0. It patches the HiCPeaks wheel and installs all six wheels
 in separate NumPy 1.26.4 and 2.5.5 environments. Each run checks dependencies,
 import locations and the cooltools trans compartment seed options. It also
 runs the cfizz tests, including the Hi-C and Micro-C preprocessing fixtures
-that start from a BAM file. Each environment also runs the seeded trans and
-Bioframe grouping regressions and the bundled pairtools and pyBigWig tests.
+that start from a BAM file. Each environment also tests seeded trans
+decomposition, iterative correction, matrix-vector products in both Cooler
+storage modes, Bioframe grouping, and the bundled pairtools and pyBigWig builds.
 The HTTP range test serves a local fixture on the loopback interface.
 The driver exports the wheels after both runs pass.
 

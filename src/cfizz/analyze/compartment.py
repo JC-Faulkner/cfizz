@@ -14,8 +14,8 @@ Design notes
 
 2. **Region definition.** A whole-chromosome decomposition can put the
    p-arm/q-arm split on PC1 instead of the intra-arm checkerboard. With
-   ``view="arm"`` each chromosome is split at its centromere (UCSC
-   cytoBandIdeo ``acen`` midpoint) and p/q arms are decomposed separately.
+   ``view="arm"`` each chromosome is split at the first bin boundary at
+   or after the centromere. The p/q arms are decomposed separately.
    Arms with fewer than ``min_arm_bins`` valid bins stay as one region.
 
 3. **Quality control.** :func:`compartment_qc` reports per-region
@@ -247,10 +247,13 @@ def build_arm_view_df(
     clr,
     cytoband_file: Optional[os.PathLike | str] = None,
     min_arm_bins: Optional[int] = None,
+    *,
+    clr_weight_name: str = "weight",
 ) -> pd.DataFrame:
-    """Build a view DataFrame split at each chromosome's centromere.
+    """Build a chromosome-arm view aligned to the cooler's bin boundaries.
 
-    Every chromosome becomes two regions (``<chrom>_p`` / ``<chrom>_q``).
+    The q arm begins at the first bin start at or after the acen midpoint.
+    Each bin is assigned once, including a bin that spans the midpoint.
     A chromosome stays as one region when its centromere is unknown, the
     assembly does not match the cytoband, or either arm has fewer than
     ``min_arm_bins`` valid bins (e.g. acrocentric short arms).
@@ -258,12 +261,14 @@ def build_arm_view_df(
     Parameters
     ----------
     clr : cooler.Cooler
-        Balanced cooler (needs a ``weight`` column).
+        Cooler defining chromosome sizes and bins.
     cytoband_file : path-like, optional
         UCSC cytoBandIdeo file. See :func:`resolve_cytoband_path`.
     min_arm_bins : int, optional
         Minimum number of valid bins per arm. When omitted, it is derived
         from the resolution (10 Mb worth of bins, at least 10).
+    clr_weight_name : str
+        Balancing column used to count valid bins. If absent, count all bins.
 
     Returns
     -------
@@ -294,15 +299,13 @@ def build_arm_view_df(
     }
 
     bins = clr.bins()[:]
-    has_weight = "weight" in bins.columns
-    valid = bins["weight"].notna() if has_weight else pd.Series(True, index=bins.index)
+    valid = pd.Series(True, index=bins.index)
+    if clr_weight_name in bins.columns:
+        weights = bins[clr_weight_name]
+        valid = np.isfinite(weights) & (weights > 0)
 
     if min_arm_bins is None:
-        if len(bins) > 1:
-            resolution = int(np.median(np.diff(bins["start"].to_numpy())))
-            resolution = resolution if resolution > 0 else 1
-        else:
-            resolution = 1
+        resolution = clr.binsize or int((bins["end"] - bins["start"]).median())
         min_arm_bins = max(10, int(np.ceil(10_000_000 / resolution)))
 
     rows: List[Dict[str, Any]] = []
@@ -319,12 +322,15 @@ def build_arm_view_df(
             continue
 
         sub = bins[bins["chrom"] == chrom]
-        n_p = int(valid[sub.index][sub["start"] < cen].sum())
-        n_q = int(valid[sub.index][sub["start"] >= cen].sum())
-        if n_p < min_arm_bins or n_q < min_arm_bins:
+        split = sub["start"].searchsorted(cen)
+        arm_valid = valid.loc[sub.index]
+        if (split == 0 or split == len(sub)
+                or arm_valid.iloc[:split].sum() < min_arm_bins
+                or arm_valid.iloc[split:].sum() < min_arm_bins):
             rows.append({"chrom": chrom, "start": 0, "end": size, "name": chrom})
             continue
 
+        cen = int(sub["start"].iloc[split])
         rows.append({"chrom": chrom, "start": 0, "end": cen, "name": f"{chrom}_p"})
         rows.append({"chrom": chrom, "start": cen, "end": size, "name": f"{chrom}_q"})
 
@@ -422,43 +428,41 @@ def _select_components(eigenvalues, vectors, eig_select, n_eigs, diagnostics=Non
 
 # Compartment quality checks
 
-def _count_blocks(e: np.ndarray, starts: np.ndarray,
-                  min_abs: float = 0.05) -> Tuple[int, int, float]:
-    """统计连续 A 块数、连续 B 块数、最长单块占该 region 长度的比例。
+def _count_blocks(
+    e: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    span: int,
+    min_abs: float = 0.05,
+) -> Tuple[int, int, float]:
+    """Count runs of E1 signs and measure their widths in base pairs.
 
-    |E1| <= min_abs 的 bin 视为"未定", 用最近的确定 bin 填充, 避免近零抖动
-    产生虚假的小块。
+    Within each contiguous stretch of valid bins, assign weak bins to the
+    nearest confident bin center. Exact ties go to the left.
     """
-    if len(e) == 0:
-        return 0, 0, 0.0
-    s = np.sign(e)
-    solid = np.abs(e) > min_abs
-    if not solid.any():
-        return 0, 0, 0.0
-    idx = np.where(solid)[0]
-    filled = np.full(len(s), np.nan)
-    for j, i in enumerate(idx):
-        lo = idx[j - 1] if j > 0 else 0
-        filled[lo:i + 1] = s[i]
-    f = filled[np.isfinite(filled)]
-    if len(f) == 0:
-        return 0, 0, 0.0
-    changes = np.diff(f) != 0
-    bounds = np.where(np.concatenate([[True], changes]))[0]
-    ends = np.concatenate([bounds[1:], [len(f)]])
-    n_a = n_b = 0
-    block_lens: List[float] = []
-    for b, en in zip(bounds, ends):
-        if en <= b:
+    n_a = n_b = longest = 0
+    centers = starts + (ends - starts) / 2
+    gaps = np.flatnonzero(starts[1:] != ends[:-1]) + 1
+    for group in np.split(np.arange(len(e)), gaps):
+        strong = group[np.abs(e[group]) > min_abs]
+        if not len(strong):
             continue
-        if f[b] > 0:
-            n_a += 1
-        else:
-            n_b += 1
-        block_lens.append(float(starts[min(en, len(starts)) - 1] - starts[b]))
-    span = float(starts[-1] - starts[0]) if len(starts) > 1 else 0.0
-    max_frac = (max(block_lens) / span) if (span > 0 and block_lens) else 0.0
-    return n_a, n_b, max_frac
+        right = np.searchsorted(centers[strong], centers[group])
+        left_idx = strong[np.maximum(right - 1, 0)]
+        right_idx = strong[np.minimum(right, len(strong) - 1)]
+        nearest = np.where(
+            centers[group] - centers[left_idx] <= centers[right_idx] - centers[group],
+            left_idx, right_idx,
+        )
+        positive = e[nearest] > 0
+        changes = np.flatnonzero(positive[1:] != positive[:-1]) + 1
+        first = np.r_[0, changes]
+        last = np.r_[changes, len(group)] - 1
+        n_a += int(positive[first].sum())
+        n_b += int((~positive[first]).sum())
+        widths = ends[group[last]] - starts[group[first]]
+        longest = max(longest, int(widths.max()))
+    return n_a, n_b, longest / span if span > 0 else 0.0
 
 
 def compartment_qc(
@@ -473,9 +477,9 @@ def compartment_qc(
     This is the "is every chromosome sane?" diagnostic. It reports:
 
     - **gc_corr > 0**: the A side must be the GC-rich side (phasing check).
-    - **n_A_blocks / n_B_blocks / n_runs**: number of contiguous A/B runs.
-      Few runs with a large ``max_block_frac`` indicate a whole-arm or
-      whole-region split rather than an intra-arm checkerboard.
+    - **n_A_blocks / n_B_blocks / n_runs**: contiguous positive and negative
+      E1 runs, separated by missing bins. ``max_block_frac`` divides the longest
+      run in base pairs by the region width. A/B interpretation requires phasing.
     - **pctA / absE1_median**: compartment balance and signal amplitude.
     - **arm_purity / arm_contrast**: only meaningful for a region spanning a
       whole chromosome; a purity near 1 plus high contrast indicates the two
@@ -541,12 +545,13 @@ def compartment_qc(
         if len(e) == 0:
             continue
 
-        n_a, n_b, max_frac = _count_blocks(e, starts)
+        ends = sub["end"].to_numpy()[valid]
+        n_a, n_b, max_frac = _count_blocks(e, starts, ends, r_end - r_start)
         row: Dict[str, Any] = {
             "chrom": chrom,
             "region": region_name,
-            "start": int(starts[0]),
-            "end": int(starts[-1]),
+            "start": r_start,
+            "end": r_end,
             "n_bins_valid": int(len(e)),
             "n_A_blocks": n_a,
             "n_B_blocks": n_b,
@@ -565,7 +570,8 @@ def compartment_qc(
                 )
             ).to_numpy()
             m = np.isfinite(gcv) & np.isfinite(e)
-            row["gc_corr"] = float(st.spearmanr(gcv[m], e[m])[0]) if m.sum() > 10 else np.nan
+            informative = m.sum() > 10 and np.ptp(gcv[m]) > 0 and np.ptp(e[m]) > 0
+            row["gc_corr"] = float(st.spearmanr(gcv[m], e[m])[0]) if informative else np.nan
         else:
             row["gc_corr"] = np.nan
 
@@ -801,7 +807,8 @@ def process_compartment(
     if view_df is None:
         if view == "arm":
             view_df = build_arm_view_df(
-                clr, cytoband_file=cytoband_file, min_arm_bins=min_arm_bins
+                clr, cytoband_file=cytoband_file, min_arm_bins=min_arm_bins,
+                clr_weight_name=clr_weight_name,
             )
             n_split = int((view_df["name"] != view_df["chrom"]).sum())
             print(f"  View: arm-level ({n_split} arm regions, "
@@ -823,7 +830,7 @@ def process_compartment(
     except FileNotFoundError:
         cytoband = None
     parameters = {
-        'cache_schema': 1, 'source': source,
+        'cache_schema': 2, 'source': source,
         'versions': dict(numpy=np.__version__, pandas=pd.__version__,
                          scipy=scipy.__version__, cooler=cooler.__version__),
         'write_qc': write_qc,

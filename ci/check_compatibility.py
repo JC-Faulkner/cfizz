@@ -94,8 +94,18 @@ assert pyBigWig.numpy and pyBigWig.remote
 assert pathlib.Path(shutil.which("pairtools")).parent == pathlib.Path(sys.prefix) / "bin"
 assert shutil.which("samtools"), "samtools is required for BAM tests"
 """, version)
-        run(python, "-m", "pytest", "-q", "-W", "error", "--import-mode=importlib",
-            "-p", "no:cacheprovider", ROOT / "tests")
+        pytest_args = ("-m", "pytest", "-q", "-W", "error", "--import-mode=importlib",
+                       "-o", "addopts=", "-p", "no:cacheprovider")
+        run(python, *pytest_args, ROOT / "tests")
+        # Exercise the actual wheels produced by this driver, including the
+        # sources bundled with cfizz that can differ from local checkouts.
+        sources = work / "sources"
+        run(python, *pytest_args,
+            sources / "cooltools/tests/test_eigs_trans_seed.py",
+            sources / "bioframe/tests/test_cfizz_grouping.py",
+            sources / "pairtools/tests",
+            sources / "pyBigWig/pyBigWigTest/test.py",
+            sources / "pyBigWig/pyBigWigTest/test_numpy_compat.py")
     if wheel_dir is not None:
         wheel_dir.mkdir(parents=True, exist_ok=True)
         for artifact in artifacts:

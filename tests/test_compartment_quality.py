@@ -316,3 +316,86 @@ def test_fasta_round_trip_in_cache(maps, tmp_path):
     pd.testing.assert_frame_equal(fresh, cached, check_exact=True)
     fasta.touch()
     assert not api.process_compartment(path, 100000, **kwargs).attrs["compartment_cache_hit"]
+
+
+@pytest.mark.parametrize("resolution", [25_000, 100_000])
+def test_automatic_arm_split_uses_bin_edges(maps, tmp_path, resolution):
+    path, tracks = maps
+    cyto = tmp_path / "cytoBand.txt"
+    cyto.write_text("chr1\t1900000\t2150000\tp1\tacen\nchr1\t2150000\t4000000\tq1\tgneg\n")
+    clr = open_cooler(path, resolution)
+    cut = 2_025_000 if resolution == 25_000 else 2_100_000
+    view = api.build_arm_view_df(clr, cyto, min_arm_bins=10)
+    assert view["start"].tolist() == [0, cut]
+    assert view["end"].tolist() == [cut, 4_000_000]
+    result = api.process_compartment(
+        path, resolution, view="arm", cytoband_file=cyto, min_arm_bins=10,
+        phasing_track=tracks[resolution], output_dir=tmp_path,
+    )
+    pd.testing.assert_frame_equal(result[["chrom", "start", "end"]],
+                                  clr.bins()[:][["chrom", "start", "end"]])
+    qc = pd.read_table(result.attrs["compartment_qc_path"])
+    assert qc["name"].tolist() == ["chr1_p", "chr1_q"]
+    assert qc["n_bins"].sum() == len(result)
+    view.loc[0, "end"] = view.loc[1, "start"] = cut - 1
+    with pytest.raises(ValueError, match="bin edges"):
+        api.process_compartment(path, resolution, view_df=view,
+                                phasing_track=tracks[resolution], output_dir=tmp_path)
+
+
+def test_arm_minimum_uses_selected_weights(maps, tmp_path):
+    path, _ = maps
+    clr = open_cooler(path, 100_000)
+    cyto = tmp_path / "cytoBand.txt"
+    cyto.write_text("chr1\t0\t4000000\tp1\tacen\n")
+    weights = np.ones(40)
+    weights[19] = np.nan
+    with clr.open("r+") as group:
+        group["bins"].create_dataset("alt", data=weights)
+    assert len(api.build_arm_view_df(clr, cyto, min_arm_bins=20)) == 2
+    view = api.build_arm_view_df(clr, cyto, min_arm_bins=20, clr_weight_name="alt")
+    assert view["name"].tolist() == ["chr1"]
+
+
+@pytest.mark.parametrize("signal, expected", [
+    ([1., -1.], (1, 1, .5)),
+    ([1., -1., 1.], (2, 1, 1 / 3)),
+    ([1.], (1, 0, 1.)),
+    ([-1., 0., 0., 1.], (1, 1, .5)),
+    ([-1., np.nan, -1.], (0, 2, 1 / 3)),
+    ([0., 0., 0.], (0, 0, 0.)),
+    ([-1.] * 12, (0, 1, 1.)),
+])
+def test_qc_blocks_respect_signs_gaps_and_full_bin_width(signal, expected):
+    start = np.arange(len(signal)) * 10
+    table = pd.DataFrame(dict(chrom="chr1", start=start, end=start + 10, E1=signal))
+    view = pd.DataFrame([dict(chrom="chr1", start=0, end=10 * len(signal), name="chr1")])
+    track = table[["chrom", "start", "end"]].assign(gc=.5)
+    qc = api.compartment_qc(table, track, centromere_positions={}, view_df=view).iloc[0]
+    assert (qc.start, qc.end) == (0, 10 * len(signal))
+    assert (qc.n_A_blocks, qc.n_B_blocks, qc.max_block_frac) == pytest.approx(expected)
+    assert np.isnan(qc.gc_corr)
+
+
+def test_qc_uses_genomic_width_including_short_terminal_bin():
+    table = pd.DataFrame(dict(chrom="chr1", start=[0, 10, 20], end=[10, 20, 24],
+                              E1=[-1., -1., 1.]))
+    view = pd.DataFrame([dict(chrom="chr1", start=0, end=24, name="chr1")])
+    row = api.compartment_qc(table, centromere_positions={}, view_df=view).iloc[0]
+    assert row.max_block_frac == pytest.approx(20 / 24)
+    assert row.end == 24
+
+
+def test_old_qc_cache_recomputed(maps, tmp_path):
+    path, tracks = maps
+    options = dict(output_dir=tmp_path, phasing_track=tracks[100_000], write_qc=True)
+    api.process_compartment(path, 100_000, **options)
+    manifest = tmp_path / "compartment_parameters.100k.json"
+    old = json.loads(manifest.read_text())
+    old["cache_schema"] = 1
+    manifest.write_text(json.dumps(old))
+    fresh = api.process_compartment(path, 100_000, **options)
+    assert not fresh.attrs["compartment_cache_hit"]
+    cached = api.process_compartment(path, 100_000, **options)
+    assert cached.attrs["compartment_cache_hit"]
+    pd.testing.assert_frame_equal(cached, fresh, check_exact=True)

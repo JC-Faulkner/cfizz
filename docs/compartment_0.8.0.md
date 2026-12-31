@@ -20,6 +20,9 @@ cooltools 版本号保留 0.8.0；这不是 Open2C 官方 0.8.0 发布。
 `compartment_qc.[sample.]{res}.tsv` 现在同时包含本机定向 QC 列（`backend`、
 `solver_residual_max`、`*_phasing_spearman` 等）和上游逐区域 QC 列
 （`n_A_blocks`、`max_block_frac`、`gc_corr`、`arm_purity` 等），按区域名合并。
+统计区块时，缺失分箱会截断区块。弱信号分箱按最近的有效强信号分箱中心归类，
+等距时选左侧。`max_block_frac` 是最长连续区块的碱基长度占整个区域长度的比例。
+没有可靠定向时，区块仅表示 E1 的正负，不能据此指认生物学上的 A/B。
 `write_qc=False` 时只保留本机定向 QC 列。显式使用 `eig_select="positive"`
 时，特征值、特征向量和各分量的定向 QC 按区域同步重排。标签由选中的 E1 及其
 定向相关性决定。`E1_source` 记录该分量在 cooltools 输出中的原始编号。

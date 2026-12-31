@@ -1,15 +1,20 @@
 """Prepare pinned local sources without installing any packages."""
 import argparse
 import hashlib
+from http.client import IncompleteRead
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 PATCHES = Path(__file__).resolve().parent / "patches"
-COOLTOOLS = "b00a878167d49925cb077a3fa90caff429289bcd"
+COOLTOOLS = "5ef611c89ba66eb2a2575efd5ce7c30596e55951"
 ARCHIVES = {
     "pairtools": (
         "https://github.com/open2c/pairtools/archive/refs/tags/v1.1.3.tar.gz",
@@ -26,6 +31,38 @@ ARCHIVES = {
 }
 
 
+def _git(directory: Path, *args: str | Path) -> None:
+    """Keep archive and patch paths independent of the caller's worktree."""
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        env.pop(key, None)
+    # In a subdirectory of an unrelated repository, git apply can silently
+    # skip every file outside its prefix, even when returning success.
+    env["GIT_CEILING_DIRECTORIES"] = str(directory.resolve().parent)
+    subprocess.run(["git", *args], cwd=directory, env=env, check=True)
+
+
+def _download(url: str, target: Path) -> None:
+    """Retry interrupted transfers without accepting partial archives."""
+    for attempt in range(3):
+        try:
+            with urlopen(url, timeout=120) as stream:
+                data = stream.read()
+        except (IncompleteRead, ConnectionError, TimeoutError, URLError) as error:
+            if isinstance(error, HTTPError):
+                error.close()
+                if error.code not in {408, 429, 500, 502, 503, 504}:
+                    raise
+            if attempt == 2:
+                raise
+            print(f"Retrying {target.name} after {error}", file=sys.stderr)
+            time.sleep(2**attempt)
+        else:
+            target.write_bytes(data)
+            return
+
+
 def prepare(output, cache=None):
     if output.exists():
         raise FileExistsError(f"Choose a new source directory: {output}")
@@ -37,20 +74,19 @@ def prepare(output, cache=None):
             repo = cache / "cooltools"
         else:
             repo = tmp / "cooltools"
-            subprocess.run(["git", "init", "-q", repo], check=True)
-            subprocess.run(["git", "fetch", "-q", "--depth=1",
-                            "https://github.com/JC-Faulkner/cooltools.git", COOLTOOLS],
-                           cwd=repo, check=True)
+            repo.mkdir()
+            _git(repo, "init", "-q")
+            _git(repo, "fetch", "-q", "--depth=1",
+                 "https://github.com/JC-Faulkner/cooltools.git", COOLTOOLS)
         archive = tmp / "cooltools.tar"
-        subprocess.run(["git", "archive", "-o", archive, COOLTOOLS], cwd=repo, check=True)
+        _git(repo, "archive", "-o", archive, COOLTOOLS)
         with tarfile.open(archive) as tar:
             tar.extractall(staged / "cooltools-local", filter="data")
         for package, (url, digest) in ARCHIVES.items():
             name = package + ".tar.gz"
             source = (cache or tmp) / name
             if not cache:
-                with urlopen(url, timeout=120) as stream, source.open("wb") as out:
-                    shutil.copyfileobj(stream, out)
+                _download(url, source)
             if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Unexpected upstream archive: {name}")
             directory = tmp / package
@@ -62,9 +98,9 @@ def prepare(output, cache=None):
             name = "pyBigWig" if package == "pybigwig" else package
             tree.rename(staged / (name + "-local"))
         for tree in staged.iterdir():
-            if tree.name != "bioframe-local":
+            if tree.name in {"pairtools-local", "pyBigWig-local"}:
                 delta = PATCHES / (tree.name.removesuffix("-local").lower() + ".patch")
-                subprocess.run(["git", "apply", "--whitespace=nowarn", delta], cwd=tree, check=True)
+                _git(tree, "apply", "--whitespace=nowarn", delta)
             # Exclude upstream packaging products and publishing workflows.
             for path in [tree / ".github", *tree.glob("*.egg-info")]:
                 if path.is_dir():

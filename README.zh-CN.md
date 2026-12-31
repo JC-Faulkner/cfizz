@@ -83,7 +83,9 @@ python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-为源码准备脚本指定尚未创建的输出目录。脚本会准备带补丁的 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0 源码，以及已修复 pandas 3 分组警告的 Bioframe 0.8.0+cfizz.1 固定版本源码。本地扩展使用当前环境中的 NumPy 和 pysam 构建。HiCPeaks 补丁使 Loop 检测兼容 statsmodels 0.15 和 SciPy。
+请指定一个新的源码输出目录。脚本直接导出锁定的 cooltools 0.8.0 提交，准备 pairtools 1.2.0 和 pyBigWig 0.4.0，并校验 Bioframe 0.8.0+cfizz.1 源码包。原生扩展使用当前环境的 NumPy 和 pysam 编译。HiCPeaks 补丁用于适配 statsmodels 0.15 和 SciPy。
+
+如果已安装旧的 cooltools 0.8.0，pip 可能跳过同版本的更新。准备好新源码后，运行 `python -m pip install --force-reinstall --no-deps --no-build-isolation ../cfizz-sources/cooltools-local`，再用 `python -m pip check` 检查依赖，并确认 `cooltools eigs-trans --help` 中包含 `--seed`。在旧环境中关闭构建隔离重新构建 Bioframe 时，还需要安装 `hatchling`。
 
 离线安装以及 NumPy 1.26.4 和 2.5.5 的 CI 检查方法见[兼容性指南](docs/compatibility.md)。
 
@@ -183,7 +185,7 @@ export CFIZZ_FASTA=/path/to/hg38.fa
 python examples/5_1_primary_analysis_template.py
 ```
 
-Compartment 默认使用 `view="chromosome"` 和 `eig_select="abs"`。按臂计算时，设置 `view="arm"` 并提供匹配的 cytoBand 注释。选择 `eig_select="positive"` 时，特征值、定向质量和标签随所选分量更新。[Compartment 参数与输出命名](docs/compartment_0.8.0.md)
+Compartment 默认使用 `view="chromosome"` 和 `eig_select="abs"`。按臂计算时，设置 `view="arm"` 并提供匹配的 cytoBand 注释。q 臂从不小于着丝粒中点的第一个分箱起点开始。选择 `eig_select="positive"` 时，特征值、定向质量和标签随所选分量更新。[Compartment 参数与输出命名](docs/compartment_0.8.0.md)
 
 ### 5_2 常规分析可视化
 

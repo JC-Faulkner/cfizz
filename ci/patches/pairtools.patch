@@ -843,3 +843,426 @@ index a765afe..b136ffc 100644
                      include_dirs=pysam.get_include(),
                      define_macros=pysam.get_defines(),
                  )
+diff --git a/tests/test_dedup.py b/tests/test_dedup.py
+index d077565..4eb02ba 100644
+--- a/tests/test_dedup.py
++++ b/tests/test_dedup.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -158,7 +159,7 @@ def test_mock_pairsam(setup_dedup):
+ 
+     pairsam_pairs = [
+         l.strip().split("\t")
+-        for l in open(mock_pairsam_path_dedup, "r")
++        for l in Path(mock_pairsam_path_dedup).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     for (ddp, up, dp) in [
+@@ -174,17 +175,17 @@ def test_mock_pairsam(setup_dedup):
+ 
+         dedup_pairs = [
+             l.strip().split("\t")
+-            for l in open(ddp, "r")
++            for l in Path(ddp).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+         unmapped_pairs = [
+             l.strip().split("\t")
+-            for l in open(up, "r")
++            for l in Path(up).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+         dup_pairs = [
+             l.strip().split("\t")
+-            for l in open(dp, "r")
++            for l in Path(dp).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+ 
+@@ -231,7 +232,7 @@ def test_mock_pairsam(setup_dedup):
+         )
+         empty_dedup_pairs = [
+             l.strip().split("\t")
+-            for l in open(mock_empty_pairsam_path_dedup, "r")
++            for l in Path(mock_empty_pairsam_path_dedup).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+         assert len(empty_dedup_pairs) == 0
+diff --git a/tests/test_filterbycov.py b/tests/test_filterbycov.py
+index df335f9..75106c3 100644
+--- a/tests/test_filterbycov.py
++++ b/tests/test_filterbycov.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -64,24 +65,24 @@ def test_mock_pairs(setup_filterbycov):
+ 
+     all_pairs = [
+         l.strip().split("\t")
+-        for l in open(mock_pairs_path_filterbycov, "r")
++        for l in Path(mock_pairs_path_filterbycov).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     for p in params:
+ 
+         lowcov_pairs = [
+             l.strip().split("\t")
+-            for l in open(p["lowcov_path"], "r")
++            for l in Path(p["lowcov_path"]).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+         highcov_pairs = [
+             l.strip().split("\t")
+-            for l in open(p["highcov_path"], "r")
++            for l in Path(p["highcov_path"]).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+         unmapped_pairs = [
+             l.strip().split("\t")
+-            for l in open(p["unmapped_path"], "r")
++            for l in Path(p["unmapped_path"]).read_text().splitlines(keepends=True)
+             if not l.startswith("#") and l.strip()
+         ]
+ 
+diff --git a/tests/test_flip.py b/tests/test_flip.py
+index c26ad6e..81994fb 100644
+--- a/tests/test_flip.py
++++ b/tests/test_flip.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -29,7 +30,7 @@ def test_flip():
+ 
+     orig_pairs = [
+         l.strip().split("\t")
+-        for l in open(mock_pairs_path, "r")
++        for l in Path(mock_pairs_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     flipped_pairs = [
+diff --git a/tests/test_header.py b/tests/test_header.py
+index eb541e7..b352264 100644
+--- a/tests/test_header.py
++++ b/tests/test_header.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import pytest
+ 
+@@ -41,7 +42,7 @@ def test_generate():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+diff --git a/tests/test_markasdup.py b/tests/test_markasdup.py
+index f697687..df2f8b3 100644
+--- a/tests/test_markasdup.py
++++ b/tests/test_markasdup.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -20,7 +21,7 @@ def test_mock_pairsam():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+diff --git a/tests/test_merge.py b/tests/test_merge.py
+index 2abe9b1..79e4b6c 100644
+--- a/tests/test_merge.py
++++ b/tests/test_merge.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -70,12 +71,12 @@ def test_mock_pairsam(setup_sort_two):
+     # check that all pairsam entries survived sorting:
+     pairsam_body_1 = [
+         l.strip()
+-        for l in open(mock_pairsam_path_1, "r")
++        for l in Path(mock_pairsam_path_1).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     pairsam_body_2 = [
+         l.strip()
+-        for l in open(mock_pairsam_path_2, "r")
++        for l in Path(mock_pairsam_path_2).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -119,12 +120,12 @@ def test_mock_pairsam(setup_sort_two):
+     # check the headers:
+     pairsam_header_1 = [
+         l.strip()
+-        for l in open(mock_sorted_pairsam_path_1, "r")
++        for l in Path(mock_sorted_pairsam_path_1).read_text().splitlines(keepends=True)
+         if l.startswith("#") and l.strip()
+     ]
+     pairsam_header_2 = [
+         l.strip()
+-        for l in open(mock_sorted_pairsam_path_2, "r")
++        for l in Path(mock_sorted_pairsam_path_2).read_text().splitlines(keepends=True)
+         if l.startswith("#") and l.strip()
+     ]
+     output_header = [
+diff --git a/tests/test_parse.py b/tests/test_parse.py
+index e918eb7..2d6e806 100644
+--- a/tests/test_parse.py
++++ b/tests/test_parse.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ 
+ import pytest
+@@ -37,7 +38,7 @@ def test_mock_pysam():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+@@ -82,7 +83,7 @@ def test_mock_pysam_parse_all():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+diff --git a/tests/test_parse2.py b/tests/test_parse2.py
+index 03e4411..bbc610f 100644
+--- a/tests/test_parse2.py
++++ b/tests/test_parse2.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ 
+ import pytest
+@@ -36,7 +37,7 @@ def test_mock_pysam_parse2_read():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+@@ -96,7 +97,7 @@ def test_mock_pysam_parse2_pair():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+@@ -162,7 +163,7 @@ def test_mock_pysam_parse2_single_end():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+@@ -230,7 +231,7 @@ def test_mock_pysam_parse2_single_end_expand():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    sam_header = [l.strip() for l in open(mock_sam_path, "r") if l.startswith("@")]
++    sam_header = [l.strip() for l in Path(mock_sam_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     pairsam_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in sam_header:
+         assert any([l in l2 for l2 in pairsam_header])
+diff --git a/tests/test_restrict.py b/tests/test_restrict.py
+index 4fb0fba..27c38a6 100644
+--- a/tests/test_restrict.py
++++ b/tests/test_restrict.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ 
+ import pytest
+@@ -31,7 +32,7 @@ def test_restrict():
+         raise e
+ 
+     # check if the header got transferred correctly
+-    true_header = [l.strip() for l in open(mock_pairs_path, "r") if l.startswith("@")]
++    true_header = [l.strip() for l in Path(mock_pairs_path).read_text().splitlines(keepends=True) if l.startswith("@")]
+     output_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+     for l in true_header:
+         assert any([l in l2 for l2 in output_header])
+diff --git a/tests/test_select.py b/tests/test_select.py
+index 23b47e9..2e319a9 100644
+--- a/tests/test_select.py
++++ b/tests/test_select.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -22,7 +23,7 @@ def test_preserve():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -51,7 +52,7 @@ def test_equal():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -84,7 +85,7 @@ def test_csv():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -117,7 +118,7 @@ def test_wildcard():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -152,7 +153,7 @@ def test_regex():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+@@ -186,7 +187,7 @@ def test_chrom_subset():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+diff --git a/tests/test_sort.py b/tests/test_sort.py
+index b438011..601cf64 100644
+--- a/tests/test_sort.py
++++ b/tests/test_sort.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -21,7 +22,7 @@ def test_mock_pairsam():
+     # Check that the only changes strings are a @PG record of a SAM header,
+     # the "#sorted" entry and chromosomes
+     pairsam_header = [
+-        l.strip() for l in open(mock_pairsam_path, "r") if l.startswith("#")
++        l.strip() for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True) if l.startswith("#")
+     ]
+     output_header = [l.strip() for l in result.split("\n") if l.startswith("#")]
+ 
+@@ -37,7 +38,7 @@ def test_mock_pairsam():
+ 
+     pairsam_body = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if not l.startswith("#") and l.strip()
+     ]
+     output_body = [
+diff --git a/tests/test_split.py b/tests/test_split.py
+index ae83900..bb0e96e 100644
+--- a/tests/test_split.py
++++ b/tests/test_split.py
+@@ -1,5 +1,6 @@
+ # -*- coding: utf-8 -*-
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import pytest
+@@ -38,9 +39,9 @@ def setup_split():
+ 
+ def test_split(setup_split):
+ 
+-    pairsam_lines = [l.strip() for l in open(mock_pairsam_path, "r") if l.strip()]
+-    pairs_lines = [l.strip() for l in open(pairs_path, "r") if l.strip()]
+-    sam_lines = [l.strip() for l in open(sam_path, "r") if l.strip()]
++    pairsam_lines = [l.strip() for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True) if l.strip()]
++    pairs_lines = [l.strip() for l in Path(pairs_path).read_text().splitlines(keepends=True) if l.strip()]
++    sam_lines = [l.strip() for l in Path(sam_path).read_text().splitlines(keepends=True) if l.strip()]
+ 
+     # check that all entries survived splitting:
+     n_pairsam = len([l for l in pairsam_lines if not l.startswith("#")])
+@@ -53,14 +54,14 @@ def test_split(setup_split):
+     # check that the header survived splitting:
+     pairsam_header = [
+         l.strip()
+-        for l in open(mock_pairsam_path, "r")
++        for l in Path(mock_pairsam_path).read_text().splitlines(keepends=True)
+         if l.strip() and l.startswith("#")
+     ]
+     pairs_header = [
+-        l.strip() for l in open(pairs_path, "r") if l.strip() and l.startswith("#")
++        l.strip() for l in Path(pairs_path).read_text().splitlines(keepends=True) if l.strip() and l.startswith("#")
+     ]
+     sam_header = [
+-        l.strip() for l in open(sam_path, "r") if l.strip() and l.startswith("@")
++        l.strip() for l in Path(sam_path).read_text().splitlines(keepends=True) if l.strip() and l.startswith("@")
+     ]
+     assert all(
+         any(l in l2 for l2 in pairsam_header)

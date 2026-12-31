@@ -82,7 +82,11 @@ python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-Give the source preparation script a new output directory. It prepares patched sources for cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0, along with the pinned Bioframe 0.8.0+cfizz.1 source that fixes pandas 3 grouping warnings. Native extensions build against NumPy and pysam from the active environment. The HiCPeaks patch keeps loop calling compatible with statsmodels 0.15 and SciPy.
+Give the source preparation script a new output directory. It exports the pinned cooltools 0.8.0 commit, prepares pairtools 1.2.0 and pyBigWig 0.4.0, and verifies the Bioframe 0.8.0+cfizz.1 archive. Native extensions build against NumPy and pysam from the active environment. The HiCPeaks patch keeps loop calling compatible with statsmodels 0.15 and SciPy.
+
+If you already have an older cooltools 0.8.0, pip may skip a same-version wheel.
+After preparing fresh sources, run `python -m pip install --force-reinstall --no-deps --no-build-isolation ../cfizz-sources/cooltools-local`, then `python -m pip check` and `cooltools eigs-trans --help`. The help should list `--seed`.
+Older build environments also need `hatchling` to rebuild Bioframe without build isolation.
 
 The compatibility guide covers offline installation and CI checks on NumPy 1.26.4 and 2.5.5. [Compatibility guide](docs/compatibility.md)
 
@@ -182,7 +186,7 @@ export CFIZZ_FASTA=/path/to/hg38.fa
 python examples/5_1_primary_analysis_template.py
 ```
 
-Compartment defaults to `view="chromosome"` and `eig_select="abs"`. Use `view="arm"` with the matching cytoBand annotation for chromosome arms. With `eig_select="positive"`, the eigenvalues, phasing metrics and labels follow the selected vector. [Compartment parameters and output naming](docs/compartment_0.8.0.md)
+Compartment defaults to `view="chromosome"` and `eig_select="abs"`. Use `view="arm"` with the matching cytoBand annotation for chromosome arms. The q arm starts at the first bin boundary at or after the centromere midpoint. With `eig_select="positive"`, the eigenvalues, phasing metrics and labels follow the selected vector. [Compartment parameters and output naming](docs/compartment_0.8.0.md)
 
 ### 5_2 Primary analysis visualization
 

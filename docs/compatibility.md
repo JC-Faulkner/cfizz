@@ -6,8 +6,10 @@ Run source preparation from the cfizz checkout with Python 3.12 and Git.
 Use a cache directory containing `cooltools/` (a Git checkout with the pinned
 commit and its files), `pairtools.tar.gz`, `pybigwig.tar.gz` and `bioframe.tar.gz`.
 The preparation script lists the commit, archive URLs and expected SHA-256
-digests. It verifies all three archives and applies the patches for cooltools,
-pairtools and pyBigWig. Choose a new output directory.
+digests. It exports the pinned cooltools commit directly, verifies all three
+archives and applies the pairtools and pyBigWig patches. Choose a new output
+directory. When updating an offline cache, fetch the revision specified by
+`COOLTOOLS` in the preparation script into the cached Git checkout.
 [Source preparation script](../ci/prepare_sources.py)
 
 ```bash
@@ -33,7 +35,9 @@ cooltools eigs-trans sample.cool --seed 42 -o sample
 The CLI also accepts `--random-state 42`. In Python, use
 `cooltools.eigs_trans(clr, random_state=42)`. The seed controls both rounds
 of cis contact imputation and the iterative solver. Omitting it preserves the
-previous behavior. Use a phasing track to orient eigenvectors for A/B labels.
+unseeded workflow. Use a phasing track to orient eigenvectors for A/B labels.
+Recompute earlier trans results if your balancing weights were stored as integers
+or the trans coverage sums were close to or below `1e-10`.
 
 ## HiCPeaks 0.3.9 with statsmodels 0.15 and SciPy
 
@@ -67,7 +71,14 @@ and Hatchling 1.33.0. It patches the HiCPeaks wheel and installs all six wheels
 in separate NumPy 1.26.4 and 2.5.5 environments. Each run checks dependencies,
 import locations and the cooltools trans compartment seed options. It also
 runs the cfizz tests, including the Hi-C and Micro-C preprocessing fixtures
-that start from a BAM file. The driver exports the wheels after both runs pass.
+that start from a BAM file. Each environment also runs the seeded trans and
+Bioframe grouping regressions and the bundled pairtools and pyBigWig tests.
+The HTTP range test serves a local fixture on the loopback interface.
+The driver exports the wheels after both runs pass.
+
+Use cooler 0.12.1 for both NumPy versions. The older cooler 0.10.4 writer
+uses `np.timedelta64(1)`, which raises a deprecation warning with NumPy 2.5.5
+and fails when warnings are treated as errors.
 
 To reproduce a tested wheel environment, choose `numpy==1.26.4` or
 `numpy==2.5.5` and install in a fresh Python 3.12 environment with the same

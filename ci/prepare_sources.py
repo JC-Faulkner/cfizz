@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 PATCHES = Path(__file__).resolve().parent / "patches"
-COOLTOOLS = "1ca30580c375682100b6a4e4436c2030ab00d14d"
+COOLTOOLS = "24d6cd467d006f9937656c3c672195d5af99e6ef"
 ARCHIVES = {
     "pairtools": (
         "https://github.com/open2c/pairtools/archive/refs/tags/v1.1.3.tar.gz",

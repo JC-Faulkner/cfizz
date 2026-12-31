@@ -1,5 +1,5 @@
 diff --git a/LOCAL_CHANGES.md b/LOCAL_CHANGES.md
-index f0d8480..069adf3 100644
+index f0d8480..5d21d53 100644
 --- a/LOCAL_CHANGES.md
 +++ b/LOCAL_CHANGES.md
 @@ -54,16 +54,18 @@ eigensolver and its O(N²) storage remain.
@@ -18,8 +18,8 @@ index f0d8480..069adf3 100644
 +An older wheel compiled against NumPy 1.x must be rebuilt for NumPy 2.
  
 -From a prepared environment with NumPy 1.26, Cython, setuptools and a C compiler:
-+Use the default isolated build and a C compiler. The constraints file selects
-+the original cfizz runtime after the build.
++Use the default isolated build and a C compiler. The constraints select the
++NumPy 1.26.4 runtime and Bioframe `0.8.0+cfizz.1` after the build.
  
  ```bash
 -python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
@@ -42,7 +42,7 @@ index f0d8480..069adf3 100644
  Production-scale biological datasets have not been reprocessed by this change.
  
  ## First-build validation and measured results (2026-11-16, historical)
-@@ -140,9 +140,15 @@ so upgrading the primary cfizz environment cannot change the baseline.
+@@ -140,11 +140,19 @@ so upgrading the primary cfizz environment cannot change the baseline.
  
  ## Installing local 0.8.0 in the current environment
  
@@ -59,13 +59,18 @@ index f0d8480..069adf3 100644
 +joblib. Other start methods and caller-supplied maps remain available. Both passes of dots share one pool. BigWig
 +export checks 32-bit ranges and uses contiguous arrays when supported.
  Build a wheel using the command above. In a prepared CPython 3.12 Linux x86_64
- environment, install the resulting wheel:
+-environment, install the resulting wheel:
++environment with Bioframe `0.8.0+cfizz.1` and the other runtime dependencies
++installed, install the resulting wheel. See [README.md](README.md#installation)
++to prepare a wheelhouse for a fresh offline installation.
  
+ ```bash
+ python -m pip install --force-reinstall --no-index --no-deps dist/cooltools-0.8.0-cp312-cp312-linux_x86_64.whl
 diff --git a/MANIFEST.in b/MANIFEST.in
-index c98d65d..fe7f35b 100644
+index c98d65d..ef074e1 100644
 --- a/MANIFEST.in
 +++ b/MANIFEST.in
-@@ -2,12 +2,13 @@ include CHANGELOG.md
+@@ -2,9 +2,9 @@ include CHANGELOG.md
  include README.md
  include RELEASE_NOTES.md
  include LICENSE
@@ -76,12 +81,8 @@ index c98d65d..fe7f35b 100644
  include LOCAL_CHANGES.md
  include COMPARTMENT_UPGRADE.md
  include constraints-cfizz.txt
-+recursive-include compat/bioframe *.py README.md
- recursive-include benchmarks *.py
- recursive-include benchmarks *.json
- 
 diff --git a/README.md b/README.md
-index 6b43f8a..cfa50e2 100644
+index 6b43f8a..f7e3d97 100644
 --- a/README.md
 +++ b/README.md
 @@ -8,8 +8,7 @@ The version number identifies this derivative; it is **not an official Open2C
@@ -103,20 +104,48 @@ index 6b43f8a..cfa50e2 100644
  * cooler `>=0.10.4,<0.13` (tested with 0.10.4 and 0.12.1)
  
  ## Installation
-@@ -54,12 +53,34 @@ python -m pip check
+@@ -54,11 +53,55 @@ python -m pip check
  cooltools --version
  ```
  
 -The constraints file records the tested Python 3.12 dependency set. Other
-+The constraints file selects the NumPy 1.26.4 runtime. For NumPy 2.5.5 on
-+Python 3.12, use `python -m pip install "numpy==2.5.5" .` in a fresh environment.
+-supported Python versions use the ranges in [requirements.txt](requirements.txt)
+-and require separate validation. `pip install cooltools` without a source path
+-installs the upstream PyPI package, not this derivative. For reproducible use,
+-check out the desired commit before building.
++The constraints file selects NumPy 1.26.4 and pins the Bioframe
++`0.8.0+cfizz.1` source archive by commit and SHA-256. This Bioframe version
++fixes pandas 3 single-column grouping warnings in `merge` and `cluster`.
++For NumPy 2.5.5 on Python 3.12, replace the NumPy pin in a copy of the
++constraints and install in a fresh environment.
++
++```bash
++numpy_constraints=$(mktemp)
++sed 's/^numpy==.*/numpy==2.5.5/' constraints-cfizz.txt > "$numpy_constraints"
++python -m pip install -c "$numpy_constraints" .
++rm "$numpy_constraints"
++```
++
 +Build isolation selects NumPy 2 headers in both cases. Rebuild any older 0.8.0
-+wheel compiled against NumPy 1.x before switching to NumPy 2. Other
- supported Python versions use the ranges in [requirements.txt](requirements.txt)
- and require separate validation. `pip install cooltools` without a source path
- installs the upstream PyPI package, not this derivative. For reproducible use,
- check out the desired commit before building.
- 
++wheel compiled against NumPy 1.x before switching to NumPy 2. Other supported
++Python versions require separate validation with the versions permitted by
++[requirements.txt](requirements.txt). For reproducible use, check out the
++desired cooltools commit before building.
++
++For offline installation, build the wheelhouse on a connected machine with
++the same Python version and platform as the target.
++
++```bash
++python -m pip wheel -c constraints-cfizz.txt --wheel-dir wheelhouse .
++```
++
++Copy `wheelhouse` to the target and install from it in a fresh environment.
++
++```bash
++python -m pip install --no-index --find-links wheelhouse 'cooltools==0.8.0'
++python -m pip check
++```
++
 +For `--bigwig` output from `eigs-cis`, `eigs-trans`, `insulation`, `coverage`
 +or `virtual4c`, install the optional writer with
 +`python -m pip install "pyBigWig>=0.3.24"`. Without it these commands use
@@ -133,197 +162,9 @@ index 6b43f8a..cfa50e2 100644
 +`cooltools.eigs_trans(clr, random_state=42)`. The seed controls both rounds
 +of cis contact imputation and the iterative solver. Omitting it preserves the
 +previous behavior. Use a phasing track to orient eigenvectors for A/B labels.
-+
-+For pandas 3 with Bioframe 0.8.0, the [optional Bioframe patch](compat/bioframe/README.md) fixes single-column grouping warnings from merge and cluster.
-+
+ 
  To test an installed build, run from outside the checkout (replace `/path/to`
  with the clone's absolute parent directory):
- 
-diff --git b/compat/bioframe/README.md b/compat/bioframe/README.md
-new file mode 100644
-index 0000000..6d1d07c
---- /dev/null
-+++ b/compat/bioframe/README.md
-@@ -0,0 +1,16 @@
-+# Optional Bioframe wheel for cooltools
-+
-+Bioframe 0.8.0 passes a list with one column name to pandas `groupby` in `merge` and `cluster`. Pandas 3 warns that the `.groups` keys for this call will change from scalars to tuples in pandas 4. This patch passes the chromosome column as a scalar when it is the only grouping column and wraps each returned scalar key into a one-element tuple inside Bioframe.
-+
-+Run these commands in an environment with cooltools and its dependencies installed. Change to `compat/bioframe` and use Python 3.9 or later.
-+
-+```sh
-+python -m pip download --only-binary=:all: --no-deps bioframe==0.8.0
-+python patch_bioframe_wheel.py bioframe-0.8.0-py3-none-any.whl
-+python -m pip install --no-deps ./bioframe-0.8.0+cfizz.1-py3-none-any.whl
-+python -W error check_grouping.py
-+```
-+
-+The helper verifies the upstream wheel’s SHA-256 digest and writes the patched wheel to the current directory. To opt out, skip these steps. To restore the upstream wheel after installing the patch, run `python -m pip install --no-deps --force-reinstall ./bioframe-0.8.0-py3-none-any.whl`.
-+
-+Bioframe is copyright © 2016 Open2C Developers and distributed under the MIT License. The helper retains the original license in the wheel. [Bioframe source](https://github.com/open2c/bioframe) · [Bioframe 0.8.0 on PyPI](https://pypi.org/project/bioframe/0.8.0/)
-diff --git b/compat/bioframe/check_grouping.py b/compat/bioframe/check_grouping.py
-new file mode 100644
-index 0000000..45aa6ec
---- /dev/null
-+++ b/compat/bioframe/check_grouping.py
-@@ -0,0 +1,67 @@
-+"""Check the local bioframe grouping fix with pandas warnings treated as errors."""
-+
-+import argparse
-+from pathlib import Path
-+import warnings
-+
-+import bioframe
-+import pandas as pd
-+from pandas.testing import assert_frame_equal
-+
-+
-+def test_single_key(chroms):
-+    intervals = pd.DataFrame({"chrom": chroms, "start": [0, 3, 1], "end": [4, 5, 2]})
-+    merged = pd.DataFrame({
-+        "chrom": chroms.iloc[[0, 2]].reset_index(drop=True),
-+        "start": [0, 1],
-+        "end": [5, 2],
-+        "n_intervals": [2, 1],
-+    })
-+    clustered = intervals.assign(
-+        cluster=[0, 0, 1], cluster_start=[0, 0, 1], cluster_end=[5, 5, 2]
-+    )
-+    for columns in (None, []):
-+        assert_frame_equal(bioframe.merge(intervals, on=columns), merged)
-+        assert_frame_equal(bioframe.cluster(intervals, on=columns), clustered)
-+
-+
-+def test_multiple_keys():
-+    intervals = pd.DataFrame({
-+        "seq": ["chr1", "chr1", "chr1"],
-+        "left": [0, 3, 1],
-+        "right": [4, 5, 2],
-+        "strand": ["+", "+", "-"],
-+    })
-+    args = {"cols": ("seq", "left", "right"), "on": ["strand"]}
-+    merged = pd.DataFrame({
-+        "seq": ["chr1", "chr1"], "left": [0, 1], "right": [5, 2],
-+        "strand": ["+", "-"], "n_intervals": [2, 1],
-+    })
-+    clustered = intervals.assign(
-+        cluster=[0, 0, 1], cluster_start=[0, 0, 1], cluster_end=[5, 5, 2]
-+    )
-+    assert_frame_equal(bioframe.merge(intervals, **args), merged)
-+    assert_frame_equal(bioframe.cluster(intervals, **args), clustered)
-+
-+
-+def main():
-+    parser = argparse.ArgumentParser(description=__doc__)
-+    parser.add_argument("--prefix", type=Path, help="Require bioframe imports to come from this prefix")
-+    args = parser.parse_args()
-+    module = Path(bioframe.__file__).resolve()
-+    if args.prefix and not module.is_relative_to(args.prefix.resolve()):
-+        raise AssertionError(f"Imported {module}, expected a path in {args.prefix}")
-+
-+    with warnings.catch_warnings():
-+        warnings.simplefilter("error")
-+        test_single_key(pd.Series(["chr1", "chr1", "chr2"], dtype="string"))
-+        test_single_key(pd.Series([1, 1, 2], dtype="object"))
-+        test_single_key(pd.Series(pd.Categorical([1, 1, 2], categories=[1, 2, 3])))
-+        test_multiple_keys()
-+
-+    assert bioframe.__version__ == "0.8.0+cfizz.1", bioframe.__version__
-+    print(f"Grouping checks passed with pandas {pd.__version__}, bioframe {bioframe.__version__} ({module})")
-+
-+
-+if __name__ == "__main__":
-+    main()
-diff --git b/compat/bioframe/patch_bioframe_wheel.py b/compat/bioframe/patch_bioframe_wheel.py
-new file mode 100644
-index 0000000..2afa962
---- /dev/null
-+++ b/compat/bioframe/patch_bioframe_wheel.py
-@@ -0,0 +1,84 @@
-+"""Build the local pandas compatibility wheel from the upstream bioframe wheel."""
-+
-+import argparse
-+import base64
-+import csv
-+import hashlib
-+import io
-+import zipfile
-+from pathlib import Path
-+
-+
-+UPSTREAM_SHA256 = "5db243f74cd2deafbf3b664e0cfd6e9d5e736e01143747aa52d99409c8315574"
-+PATCHED_WHEEL = "bioframe-0.8.0+cfizz.1-py3-none-any.whl"
-+UPSTREAM_DIST_INFO = "bioframe-0.8.0.dist-info/"
-+DIST_INFO = "bioframe-0.8.0+cfizz.1.dist-info/"
-+
-+
-+def patch_wheel(source, output):
-+    upstream = source.read_bytes()
-+    digest = hashlib.sha256(upstream).hexdigest()
-+    if digest != UPSTREAM_SHA256:
-+        raise ValueError(f"Upstream wheel SHA-256 is {digest}. Expected {UPSTREAM_SHA256}.")
-+
-+    with zipfile.ZipFile(io.BytesIO(upstream)) as archive:
-+        files = {
-+            name.replace(UPSTREAM_DIST_INFO, DIST_INFO, 1): archive.read(name)
-+            for name in archive.namelist()
-+        }
-+
-+    ops = "bioframe/ops.py"
-+    loop = b"    for group_keys, df_group_idxs in df_groups.items():\n"
-+    files[ops] = (
-+        files[ops]
-+        .replace(
-+            b"    df_groups = df.groupby(group_list, observed=True).groups\n",
-+            b"    df_groups = df.groupby("
-+            b"ck if len(group_list) == 1 else group_list, observed=True).groups\n",
-+        )
-+        .replace(
-+            b"        if isinstance(group_keys, str):\n            group_keys = (group_keys,)\n", b""
-+        )
-+        .replace(
-+            loop, loop + b"        if len(group_list) == 1:\n            group_keys = (group_keys,)\n"
-+        )
-+    )
-+
-+    metadata = DIST_INFO + "METADATA"
-+    files[metadata] = files[metadata].replace(
-+        b"\nVersion: 0.8.0\n", b"\nVersion: 0.8.0+cfizz.1\n", 1
-+    )
-+    record = DIST_INFO + "RECORD"
-+    manifest = io.StringIO(newline="")
-+    writer = csv.writer(manifest)
-+    for name, contents in sorted(files.items()):
-+        if name == record:
-+            writer.writerow((name, "", ""))
-+        else:
-+            checksum = base64.urlsafe_b64encode(hashlib.sha256(contents).digest())
-+            writer.writerow((name, "sha256=" + checksum.decode("ascii").rstrip("="), len(contents)))
-+    files[record] = manifest.getvalue().encode("utf-8")
-+
-+    with zipfile.ZipFile(output, "w") as archive:
-+        for name in sorted(files, key=lambda path: (path.startswith(DIST_INFO), path)):
-+            member = zipfile.ZipInfo(name, (2020, 2, 2, 0, 0, 0))
-+            member.create_system = 3
-+            archive.writestr(member, files[name], zipfile.ZIP_DEFLATED)
-+
-+
-+def main():
-+    parser = argparse.ArgumentParser(description=__doc__)
-+    parser.add_argument("wheel", type=Path, help="Path to the upstream bioframe 0.8.0 wheel")
-+    args = parser.parse_args()
-+    output = Path.cwd() / PATCHED_WHEEL
-+    if args.wheel.resolve() == output.resolve():
-+        parser.error("The input wheel must have a different path from the output wheel")
-+    try:
-+        patch_wheel(args.wheel, output)
-+    except (OSError, ValueError) as error:
-+        parser.error(str(error))
-+    print(output)
-+
-+
-+if __name__ == "__main__":
-+    main()
 diff --git a/cooltools/api/coverage.py b/cooltools/api/coverage.py
 index c82b93c..e5f342b 100644
 --- a/cooltools/api/coverage.py
@@ -4801,11 +4642,12 @@ index 890ff83..d801df2 100644
 +requires = ["setuptools>=77.0.3", "cython>=3", "numpy>=2,<3"]
  build-backend = "setuptools.build_meta"
 diff --git a/requirements.txt b/requirements.txt
-index 9d45bfb..61e5972 100644
+index 9d45bfb..a7cf1e3 100644
 --- a/requirements.txt
 +++ b/requirements.txt
 @@ -1,13 +1,14 @@
- bioframe>=0.4.1
+-bioframe>=0.4.1
++bioframe==0.8.0+cfizz.1
  click>=7
  cooler>=0.10.4,<0.13
 -cython
@@ -6221,3 +6063,168 @@ index 0000000..951c7af
 +    )
 +    assert result.exit_code == 2
 +    assert "--seed" in result.output
+diff --git a/constraints-cfizz.txt b/constraints-cfizz.txt
+index b105d90..14002bd 100644
+--- a/constraints-cfizz.txt
++++ b/constraints-cfizz.txt
+@@ -1,5 +1,5 @@
+ # Tested with CPython 3.12.15 on Linux x86_64.
+-# Install the local cooltools wheel separately; it is not a PyPI release.
++# Use with pip to install the local cooltools source or wheel.
+ numpy==1.26.4
+ pandas==3.0.6
+ scipy==1.17.1
+@@ -7,7 +7,7 @@ numba==0.68.0
+ llvmlite==0.50.0
+ h5py==3.16.0
+ cooler==0.12.1
+-bioframe==0.8.0
++bioframe @ https://github.com/JC-Faulkner/bioframe/archive/3310b410d84dbcff52c0ccaa3b48980d3f97eb5dca813386ebf959444206acea.tar.gz#sha256=e6035a4abc7b79569ca10d4caf7cabcee23e65ba08b0af60a795ff331cd33816
+ matplotlib==3.11.2
+ scikit-learn==1.9.1
+ scikit-image==0.26.0
+diff --git a/docs/index.rst b/docs/index.rst
+index 94e0e13..85da650 100644
+--- a/docs/index.rst
++++ b/docs/index.rst
+@@ -27,45 +27,34 @@ Installation
+ Requirements
+ ------------
+ 
+-- Python 3.7+
+-- Scientific Python packages
++- Python 3.9–3.12
++- A C compiler for source builds
+ 
+ Install using pip
+ -----------------
+ 
+-Compile and install `cooltools` and its Python dependencies from
+-PyPI using pip:
++Clone and install the cfizz derivative in a Python 3.12 environment.
+ 
+ .. code-block:: bash
+ 
+-    $ pip install cooltools
++    git clone https://github.com/JC-Faulkner/cooltools.git
++    cd cooltools
++    python -m pip install -c constraints-cfizz.txt .
+ 
+-or install the latest version directly from github:
+-
+-.. code-block:: bash
+-
+-    $ pip install https://github.com/open2c/cooltools/archive/refs/heads/master.zip
++The constraints select NumPy 1.26.4 and the Bioframe fork for pandas 3.
++The `repository installation guide <https://github.com/JC-Faulkner/cooltools#installation>`_
++also covers NumPy 2.5.5 and offline installation.
+ 
+ 
+ Install the development version
+ -------------------------------
+ 
+-Finally, you can install the latest development version of `cooltools` from
+-github. First, make a local clone of the github repository:
+-
+-.. code-block:: bash
+-
+-    $ git clone https://github.com/open2c/cooltools
+-
+-Then, you can compile and install `cooltools` in
+-`development mode <https://setuptools.readthedocs.io/en/latest/setuptools.html#development-mode>`_,
+-which installs the package without moving it to a system folder and thus allows
+-immediate live-testing any changes in the python code.
++From the clone, install in editable mode to make Python source changes
++available immediately.
+ 
+ .. code-block:: bash
+ 
+-    $ cd cooltools
+-    $ pip install -e ./
++    python -m pip install -c constraints-cfizz.txt -e .
+ 
+ 
+ .. toctree::
+diff --git a/docs/requirements.txt b/docs/requirements.txt
+index 69bb2f5..e8afcd7 100644
+--- a/docs/requirements.txt
++++ b/docs/requirements.txt
+@@ -1,4 +1,5 @@
+-bioframe
++# Use the same Bioframe archive as constraints-cfizz.txt in the docs environment.
++bioframe @ https://github.com/JC-Faulkner/bioframe/archive/3310b410d84dbcff52c0ccaa3b48980d3f97eb5dca813386ebf959444206acea.tar.gz#sha256=e6035a4abc7b79569ca10d4caf7cabcee23e65ba08b0af60a795ff331cd33816
+ click>=7.0
+ ipython
+ nbsphinx
+diff --git a/tests/test_bioframe_grouping.py b/tests/test_bioframe_grouping.py
+new file mode 100644
+index 0000000..4884c45
+--- /dev/null
++++ b/tests/test_bioframe_grouping.py
+@@ -0,0 +1,66 @@
++import bioframe
++import pandas as pd
++import pytest
++from pandas.testing import assert_frame_equal
++
++
++pytestmark = pytest.mark.filterwarnings("error")
++
++
++def test_bioframe_version():
++    assert bioframe.__version__ == "0.8.0+cfizz.1"
++
++
++@pytest.mark.parametrize("on", [None, []], ids=["default", "empty"])
++@pytest.mark.parametrize(
++    "chroms",
++    [
++        pd.Series(["chr1", "chr1", "chr2"], dtype="string"),
++        pd.Series([1, 1, 2], dtype="object"),
++        pd.Series(pd.Categorical([1, 1, 2], categories=[1, 2, 3])),
++    ],
++    ids=["string", "integer_object", "categorical"],
++)
++def test_single_grouping_column(chroms, on):
++    intervals = pd.DataFrame({"chrom": chroms, "start": [0, 3, 1], "end": [4, 5, 2]})
++    merged = pd.DataFrame(
++        {
++            "chrom": chroms.iloc[[0, 2]].reset_index(drop=True),
++            "start": [0, 1],
++            "end": [5, 2],
++            "n_intervals": [2, 1],
++        }
++    )
++    clustered = intervals.assign(
++        cluster=[0, 0, 1], cluster_start=[0, 0, 1], cluster_end=[5, 5, 2]
++    )
++
++    assert_frame_equal(bioframe.merge(intervals, on=on), merged)
++    assert_frame_equal(bioframe.cluster(intervals, on=on), clustered)
++
++
++def test_multiple_grouping_columns():
++    intervals = pd.DataFrame(
++        {
++            "seq": ["chr1", "chr1", "chr1"],
++            "left": [0, 3, 1],
++            "right": [4, 5, 2],
++            "strand": ["+", "+", "-"],
++        }
++    )
++    merged = pd.DataFrame(
++        {
++            "seq": ["chr1", "chr1"],
++            "left": [0, 1],
++            "right": [5, 2],
++            "strand": ["+", "-"],
++            "n_intervals": [2, 1],
++        }
++    )
++    clustered = intervals.assign(
++        cluster=[0, 0, 1], cluster_start=[0, 0, 1], cluster_end=[5, 5, 2]
++    )
++    kwargs = {"cols": ("seq", "left", "right"), "on": ["strand"]}
++
++    assert_frame_equal(bioframe.merge(intervals, **kwargs), merged)
++    assert_frame_equal(bioframe.cluster(intervals, **kwargs), clustered)

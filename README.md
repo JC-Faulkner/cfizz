@@ -74,23 +74,24 @@ With Conda, run `conda env create -f environment.yml` and `conda activate cfizz`
 ```bash
 python ci/prepare_sources.py ../cfizz-sources
 python -m pip install --no-build-isolation --no-deps \
-  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
+  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local \
+  ../cfizz-sources/pyBigWig-local ../cfizz-sources/bioframe-local
 python -m pip download --only-binary=:all: --no-deps --dest ../cfizz-sources hicpeaks==0.3.9
 python ci/patch_hicpeaks_wheel.py ../cfizz-sources/hicpeaks-0.3.9-py3-none-any.whl --output-dir ../cfizz-sources
 python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.1-py3-none-any.whl
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-Give the source preparation script a new output directory. It prepares patched builds of cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0. The builds use NumPy and pysam from the active environment. The HiCPeaks patch keeps loop calling compatible with statsmodels 0.15 and SciPy.
+Give the source preparation script a new output directory. It prepares patched sources for cooltools 0.8.0, pairtools 1.2.0 and pyBigWig 0.4.0, along with the pinned Bioframe 0.8.0+cfizz.1 source that fixes pandas 3 grouping warnings. Native extensions build against NumPy and pysam from the active environment. The HiCPeaks patch keeps loop calling compatible with statsmodels 0.15 and SciPy.
 
-The compatibility guide covers offline source preparation, the Bioframe 0.8.0 patch for pandas 3, and CI checks on NumPy 1.26.4 and 2.5.5. [Compatibility guide](docs/compatibility.md)
+The compatibility guide covers offline installation and CI checks on NumPy 1.26.4 and 2.5.5. [Compatibility guide](docs/compatibility.md)
 
 ### Verify the installation
 
 ```bash
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-python -c "import cooler, cooltools, pairtools, pyBigWig"
+python -c "import bioframe, cooler, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
 python -m pip check
 
 # Loop calling (needed by 5_1)

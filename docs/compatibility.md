@@ -4,18 +4,22 @@
 
 Run source preparation from the cfizz checkout with Python 3.12 and Git.
 Use a cache directory containing `cooltools/` (a Git checkout with the pinned
-commit and its files), `pairtools.tar.gz` and `pybigwig.tar.gz`. The preparation script lists
-the commit, archive URLs and expected SHA-256 digests. It checks both archives
-and applies the patches in `ci/patches`. Choose a new output directory.
+commit and its files), `pairtools.tar.gz`, `pybigwig.tar.gz` and `bioframe.tar.gz`.
+The preparation script lists the commit, archive URLs and expected SHA-256
+digests. It verifies all three archives and applies the patches for cooltools,
+pairtools and pyBigWig. Choose a new output directory.
 [Source preparation script](../ci/prepare_sources.py)
 
 ```bash
 python ci/prepare_sources.py ../cfizz-sources --cache /path/to/source-cache
 ```
 
-Continue with the source install in the README. A fully offline install also
-needs the Conda packages and any pip dependencies available locally.
-[Installation](../README.md#installation)
+Continue with the source install in the README. For a fully offline install,
+use a Conda environment created from locally available packages and set
+`PIP_NO_INDEX=1` and `PIP_FIND_LINKS=/path/to/wheelhouse` with the required pip
+dependencies in that directory. Place `hicpeaks-0.3.9-py3-none-any.whl` in the
+prepared source directory and skip the HiCPeaks download command.
+[English installation](../README.md#installation) · [中文安装说明](../README.zh-CN.md#安装)
 
 ## Reproduce trans compartment estimates
 
@@ -31,32 +35,12 @@ The CLI also accepts `--random-state 42`. In Python, use
 of cis contact imputation and the iterative solver. Omitting it preserves the
 previous behavior. Use a phasing track to orient eigenvectors for A/B labels.
 
-## Patch Bioframe 0.8.0 for pandas 3
-
-If your environment uses Bioframe 0.8.0 with pandas 3, use the local
-`0.8.0+cfizz.1` wheel to fix single-column grouping warnings in Bioframe's
-`merge` and `cluster`. Run these commands from the cfizz checkout after
-preparing `../cfizz-sources` and activating your environment. The helper
-verifies the upstream wheel's digest before patching it. For offline use,
-place the original `bioframe-0.8.0-py3-none-any.whl` in the source directory
-and skip `pip download`.
-
-```bash
-(
-  cd ../cfizz-sources
-  python -m pip download --only-binary=:all: --no-deps bioframe==0.8.0
-  python cooltools-local/compat/bioframe/patch_bioframe_wheel.py bioframe-0.8.0-py3-none-any.whl
-  python -m pip install --no-deps ./bioframe-0.8.0+cfizz.1-py3-none-any.whl
-)
-```
-
 ## HiCPeaks 0.3.9 with statsmodels 0.15 and SciPy
 
 The [wheel patch](../ci/patch_hicpeaks_wheel.py) verifies the upstream archive,
 imports `multipletests` from the public statsmodels module and requests float64
 contact matrices in pyHICCUPS and pyBHFDR. The original package license is
-included. For offline builds, put `hicpeaks-0.3.9-py3-none-any.whl` in the
-prepared source directory and skip the download in the installation guide.
+included.
 
 ## Verify installed wheels on Linux x86-64
 
@@ -77,13 +61,13 @@ python3.12 ci/prepare_sources.py ../cfizz-sources
 python3.12 ci/check_compatibility.py ../cfizz-sources/cooltools-local --wheel-dir ../cfizz-wheels
 ```
 
-The driver builds cfizz, cooltools, pairtools and pyBigWig wheels in a temporary
-environment with NumPy 2.5.5, Cython 3.3.0 and pysam 0.23.3. It prepares the
-patched Bioframe and HiCPeaks wheels and installs all six wheels in separate NumPy
-1.26.4 and 2.5.5 environments. Each run checks the dependencies and import
-locations and runs the cfizz tests, including the Hi-C and Micro-C preprocessing
-fixtures that start from a BAM file. The driver exports the wheels after both
-runs pass.
+The driver builds cfizz, cooltools, pairtools, pyBigWig and Bioframe wheels from
+source in a temporary environment with NumPy 2.5.5, Cython 3.3.0, pysam 0.23.3
+and Hatchling 1.33.0. It patches the HiCPeaks wheel and installs all six wheels
+in separate NumPy 1.26.4 and 2.5.5 environments. Each run checks dependencies,
+import locations and the cooltools trans compartment seed options. It also
+runs the cfizz tests, including the Hi-C and Micro-C preprocessing fixtures
+that start from a BAM file. The driver exports the wheels after both runs pass.
 
 To reproduce a tested wheel environment, choose `numpy==1.26.4` or
 `numpy==2.5.5` and install in a fresh Python 3.12 environment with the same

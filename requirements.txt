@@ -1,6 +1,5 @@
 # cfizz pip 补充依赖
-# 按 README 安装本地构建包和 Bioframe 补丁后运行
-#   python -m pip install -r requirements.txt
+# 按 README 安装本地构建的依赖，并从本文件补齐 pip 依赖。
 #
 # 这个文件是 conda(environment.yml)装不到 / 不便装的包。
 # 核心 conda 依赖请用 environment.yml(已含 numpy/pandas/cooler 等)。

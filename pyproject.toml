@@ -36,6 +36,7 @@ dependencies = [
     "matplotlib>=3.5",
     "seaborn>=0.11",
     "cooler>=0.10.4,<0.13",
+    "bioframe==0.8.0+cfizz.1",
     "cooltools==0.8.0", # local compartment build; see docs/compartment_0.8.0.md
     "cytoolz>=0.12",
 ]

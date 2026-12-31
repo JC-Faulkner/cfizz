@@ -1,5 +1,5 @@
 # cfizz conda environment
-# 创建基础环境后，按 README 安装三个本地构建包和 Bioframe 补丁。
+# 创建基础环境后，按 README 安装本地构建的依赖。
 #   micromamba env create -f environment.yml
 #   micromamba activate cfizz
 
@@ -26,13 +26,12 @@ dependencies:
 
   # === Hi-C 核心:矩阵 I/O + 算法 ===
   - cooler=0.12.1
-  # The three locally versioned packages are installed after the Conda solve.
-  - bioframe>=0.6
 
   # === 本地扩展构建及 BigWig 读写 ===
   - libcurl
   - zlib
   - setuptools>=77.0.3
+  - hatchling>=1.27
   - wheel
   - packaging
   - click>=7

@@ -75,23 +75,24 @@ micromamba activate cfizz
 ```bash
 python ci/prepare_sources.py ../cfizz-sources
 python -m pip install --no-build-isolation --no-deps \
-  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local ../cfizz-sources/pyBigWig-local
+  ../cfizz-sources/cooltools-local ../cfizz-sources/pairtools-local \
+  ../cfizz-sources/pyBigWig-local ../cfizz-sources/bioframe-local
 python -m pip download --only-binary=:all: --no-deps --dest ../cfizz-sources hicpeaks==0.3.9
 python ci/patch_hicpeaks_wheel.py ../cfizz-sources/hicpeaks-0.3.9-py3-none-any.whl --output-dir ../cfizz-sources
 python -m pip install -r requirements.txt ../cfizz-sources/hicpeaks-0.3.9+cfizz.1-py3-none-any.whl
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-为源码准备脚本指定尚未创建的输出目录。脚本会准备带补丁的 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0，构建时使用当前环境中的 NumPy 和 pysam。HiCPeaks 补丁使 Loop 检测兼容 statsmodels 0.15 和 SciPy。
+为源码准备脚本指定尚未创建的输出目录。脚本会准备带补丁的 cooltools 0.8.0、pairtools 1.2.0 和 pyBigWig 0.4.0 源码，以及已修复 pandas 3 分组警告的 Bioframe 0.8.0+cfizz.1 固定版本源码。本地扩展使用当前环境中的 NumPy 和 pysam 构建。HiCPeaks 补丁使 Loop 检测兼容 statsmodels 0.15 和 SciPy。
 
-离线准备源码、修复 pandas 3 分组警告的 Bioframe 0.8.0 补丁，以及 NumPy 1.26.4 和 2.5.5 的 CI 检查方法见[兼容性指南](docs/compatibility.md)。
+离线安装以及 NumPy 1.26.4 和 2.5.5 的 CI 检查方法见[兼容性指南](docs/compatibility.md)。
 
 ### 验证安装
 
 ```bash
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-python -c "import cooler, cooltools, pairtools, pyBigWig"
+python -c "import bioframe, cooler, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
 python -m pip check
 
 # Loop calling（5_1 需要）

@@ -17,6 +17,20 @@ Continue with the source install in the README. A fully offline install also
 needs the Conda packages and any pip dependencies available locally.
 [Installation](../README.md#installation)
 
+## Reproduce trans compartment estimates
+
+After installing the cooltools build from `ci/prepare_sources.py`, set a seed
+for trans estimates. This leaves the cfizz cis workflow unchanged.
+
+```bash
+cooltools eigs-trans sample.cool --seed 42 -o sample
+```
+
+The CLI also accepts `--random-state 42`. In Python, use
+`cooltools.eigs_trans(clr, random_state=42)`. The seed controls both rounds
+of cis contact imputation and the iterative solver. Omitting it preserves the
+previous behavior. Use a phasing track to orient eigenvectors for A/B labels.
+
 ## Patch Bioframe 0.8.0 for pandas 3
 
 If your environment uses Bioframe 0.8.0 with pandas 3, use the local

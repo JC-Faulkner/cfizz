@@ -81,7 +81,7 @@ index c98d65d..fe7f35b 100644
  recursive-include benchmarks *.json
  
 diff --git a/README.md b/README.md
-index 6b43f8a..ff9fb6f 100644
+index 6b43f8a..cfa50e2 100644
 --- a/README.md
 +++ b/README.md
 @@ -8,8 +8,7 @@ The version number identifies this derivative; it is **not an official Open2C
@@ -103,7 +103,7 @@ index 6b43f8a..ff9fb6f 100644
  * cooler `>=0.10.4,<0.13` (tested with 0.10.4 and 0.12.1)
  
  ## Installation
-@@ -54,12 +53,23 @@ python -m pip check
+@@ -54,12 +53,34 @@ python -m pip check
  cooltools --version
  ```
  
@@ -122,6 +122,17 @@ index 6b43f8a..ff9fb6f 100644
 +`python -m pip install "pyBigWig>=0.3.24"`. Without it these commands use
 +UCSC's `bedGraphToBigWig` executable on your PATH. Missing signal is left
 +uncovered in the output track.
++
++To reproduce trans compartment estimates in the same environment, set a seed.
++
++```bash
++cooltools eigs-trans sample.cool --seed 42 -o sample
++```
++
++The CLI also accepts `--random-state 42`. In Python, use
++`cooltools.eigs_trans(clr, random_state=42)`. The seed controls both rounds
++of cis contact imputation and the iterative solver. Omitting it preserves the
++previous behavior. Use a phasing track to orient eigenvectors for A/B labels.
 +
 +For pandas 3 with Bioframe 0.8.0, the [optional Bioframe patch](compat/bioframe/README.md) fixes single-column grouping warnings from merge and cluster.
 +
@@ -1271,7 +1282,7 @@ index 463985a..4e9f22e 100644
      elif not cluster_filtering:
          postprocessed_calls = centroids
 diff --git a/cooltools/api/eigdecomp.py b/cooltools/api/eigdecomp.py
-index d92ee09..84d063a 100644
+index d92ee09..55f234a 100644
 --- a/cooltools/api/eigdecomp.py
 +++ b/cooltools/api/eigdecomp.py
 @@ -76,7 +76,6 @@ def _phase_eigs(eigvals, eigvecs, phasing_track, sort_metric=None):
@@ -1282,7 +1293,45 @@ index d92ee09..84d063a 100644
      if sort_metric is not None:
          idx = np.argsort(-np.nan_to_num(np.abs(corrs), nan=-np.inf), kind="stable")
          eigvals, eigvecs = eigvals[idx], eigvecs[idx]
-@@ -251,8 +250,10 @@ def trans_eig(
+@@ -225,6 +224,29 @@ def _fake_cis(A, cismask):
+     return A
+ 
+ 
++def _fake_cis_seeded(A, partition, rng):
++    """Fill valid cis pixels in place using a local random generator."""
++    invalid = np.abs(np.sum(A, axis=0)) <= 1e-10
++    valid_bins = np.flatnonzero(~invalid)
++    block_bounds = np.searchsorted(valid_bins, partition)
++
++    for start, stop in zip(block_bounds[:-1], block_bounds[1:]):
++        cis_bins = valid_bins[start:stop]
++        if not len(cis_bins) or len(cis_bins) == len(valid_bins):
++            continue
++        trans_bins = np.concatenate((valid_bins[:start], valid_bins[stop:]))
++        n_sources = len(trans_bins)
++
++        for offset, i in enumerate(cis_bins):
++            targets = cis_bins[offset:]
++            # Both endpoints share the same trans bins. Sample uniformly
++            # across the two endpoint/source sets without rejection.
++            draws = rng.integers(2 * n_sources, size=len(targets))
++            source_rows = np.where(draws < n_sources, i, targets)
++            values = A[source_rows, trans_bins[draws % n_sources]]
++            A[i, targets] = A[targets, i] = values
++
++
+ def trans_eig(
+     A,
+     partition,
+@@ -233,6 +255,7 @@ def trans_eig(
+     perc_bottom=1,
+     phasing_track=None,
+     sort_metric=False,
++    random_state=None,
+ ):
+     """
+     Compute compartmentalization eigenvectors on trans contact data
+@@ -251,8 +274,10 @@ def trans_eig(
      perc_bottom : float (percentile)
          filter - remove bins with trans coverage below this cutoff; default=1
      phasing_track : 1D array, optional
@@ -1295,7 +1344,36 @@ index d92ee09..84d063a 100644
      sort_metric : str
          If provided, re-sort `eigenvecs` and `eigvals` in the order of
          decreasing correlation between phasing_track and eigenvector, using the
-@@ -303,7 +304,6 @@ def trans_eig(
+@@ -269,6 +294,9 @@ def trans_eig(
+         translocations. In reality, however, sometimes it shows poor
+         performance and may lead to reporting of non-informative eigenvectors.
+         Off by default.
++    random_state : nonnegative int, optional
++        Seed for sampling replacement cis contacts and initializing the
++        eigensolver. None uses the default unseeded workflow.
+ 
+ 
+     Returns
+@@ -281,6 +309,18 @@ def trans_eig(
+ 
+ 
+     """
++    sample_rng = solver_rng = None
++    if random_state is not None:
++        if (
++            isinstance(random_state, (bool, np.bool_))
++            or not isinstance(random_state, (int, np.integer))
++            or random_state < 0
++        ):
++            raise ValueError("random_state must be a nonnegative integer or None")
++        sample_seed, solver_seed = np.random.SeedSequence(int(random_state)).spawn(2)
++        sample_rng = np.random.default_rng(sample_seed)
++        solver_rng = np.random.default_rng(solver_seed)
++
+     A = np.array(A)
+     if A.shape[0] != A.shape[1]:
+         raise ValueError("A is not symmetric")
+@@ -303,7 +343,6 @@ def trans_eig(
      part_ids = np.array(part_ids)
      is_trans = part_ids[:, None] != part_ids[None, :]
  
@@ -1303,9 +1381,20 @@ index d92ee09..84d063a 100644
      is_bad_bin = np.nansum(A, axis=0) == 0
      is_good_bin = ~is_bad_bin
      is_valid = np.logical_and.outer(is_good_bin, is_good_bin)
-@@ -323,8 +323,7 @@ def trans_eig(
-     A = _fake_cis(A, ~is_trans)
-     A = numutils.iterative_correction_symmetric(A)[0]
+@@ -318,22 +357,25 @@ def trans_eig(
+     A[:, is_bad_bin] = 0
+ 
+     # Fake cis and re-balance
+-    A = _fake_cis(A, ~is_trans)
+-    A = numutils.iterative_correction_symmetric(A)[0]
+-    A = _fake_cis(A, ~is_trans)
+-    A = numutils.iterative_correction_symmetric(A)[0]
++    for _ in range(2):
++        if sample_rng is None:
++            A = _fake_cis(A, ~is_trans)
++        else:
++            _fake_cis_seeded(A, partition, sample_rng)
++        A = numutils.iterative_correction_symmetric(A)[0]
  
 -    # Compute eig
 -    Abar = np.mean(A[is_valid])  # center by scalar mean
@@ -1313,7 +1402,10 @@ index d92ee09..84d063a 100644
      O = (A - Abar) / Abar
      O[is_bad_bin, :] = 0
      O[:, is_bad_bin] = 0
-@@ -334,6 +333,8 @@ def trans_eig(
+-    eigvecs, eigvals = numutils.get_eig(O, n_eigs, mask_zero_rows=True)
++    eigvecs, eigvals = numutils.get_eig(O, n_eigs, mask_zero_rows=True, rng=solver_rng)
+ 
+     eigvecs /= np.sqrt(np.nansum(eigvecs ** 2, axis=1))[:, None]
      eigvecs *= np.sqrt(np.abs(eigvals))[:, None]
      if phasing_track is not None:
          eigvals, eigvecs = _phase_eigs(eigvals, eigvecs, phasing_track, sort_metric)
@@ -1322,7 +1414,7 @@ index d92ee09..84d063a 100644
  
      return eigvals, eigvecs
  
-@@ -426,11 +427,9 @@ def eigs_cis(
+@@ -426,11 +468,9 @@ def eigs_cis(
          raise ValueError("backend must be 'auto', 'dense' or 'sparse'")
      if not isinstance(dense_threshold, (int, np.integer)) or dense_threshold < 1:
          raise ValueError("dense_threshold must be a positive integer")
@@ -1334,7 +1426,7 @@ index d92ee09..84d063a 100644
          try:
              _ = is_compatible_viewframe(
                  view_df,
-@@ -441,7 +440,6 @@ def eigs_cis(
+@@ -441,7 +481,6 @@ def eigs_cis(
          except Exception as e:
              raise ValueError("view_df is not a valid viewframe or incompatible") from e
  
@@ -1342,7 +1434,7 @@ index d92ee09..84d063a 100644
      try:
          _ = is_cooler_balanced(clr, clr_weight_name, raise_errors=True)
      except Exception as e:
-@@ -449,7 +447,6 @@ def eigs_cis(
+@@ -449,7 +488,6 @@ def eigs_cis(
              f"provided cooler is not balanced or {clr_weight_name} is missing"
          ) from e
  
@@ -1350,7 +1442,7 @@ index d92ee09..84d063a 100644
      ignore_diags = (
          _read_cooler_attrs(clr, f"bins/{clr_weight_name}").get("ignore_diags", 2)
          if ignore_diags is None
-@@ -478,14 +475,12 @@ def eigs_cis(
+@@ -478,14 +516,12 @@ def eigs_cis(
              check_bin_ends=True,
          )
  
@@ -1365,7 +1457,7 @@ index d92ee09..84d063a 100644
      eigvals_table = view_df.copy()
      eigval_columns = [f"eigval{i + 1}" for i in range(n_eigs)]
      for eval_col in eigval_columns:
-@@ -505,12 +500,11 @@ def eigs_cis(
+@@ -505,12 +541,11 @@ def eigs_cis(
          _region, eigvals, eigvecs -> ndarrays
              array of eigenvalues and an array eigenvectors
          """
@@ -1379,7 +1471,7 @@ index d92ee09..84d063a 100644
          if phasing_track is not None:
              phasing_track_region = bioframe.select(phasing_track, _region)
              phasing_track_region_values = phasing_track_region["value"].values
-@@ -534,12 +528,9 @@ def eigs_cis(
+@@ -534,12 +569,9 @@ def eigs_cis(
          diagnostics.update(chrom=_region[0], start=_region[1], end=_region[2], name=region[3])
          return _region, eigvals, eigvecs, diagnostics
  
@@ -1393,15 +1485,25 @@ index d92ee09..84d063a 100644
      diagnostics_rows = []
      for _region, _eigvals, _eigvecs, diagnostics in results:
          idx = bioframe.select(eigvec_table, _region).index
-@@ -563,7 +554,6 @@ def eigs_trans(
+@@ -560,10 +592,16 @@ def eigs_trans(
+     partition=None,
+     clr_weight_name="weight",
+     sort_metric=None,
++    *,
++    random_state=None,
      **kwargs,
  ):
++    """Compute trans eigenvectors from a balanced cooler.
++
++    Pass a nonnegative integer as ``random_state`` to seed replacement cis
++    contacts and the eigensolver. See ``trans_eig`` for the other options.
++    """
  
 -    # check if cooler is balanced
      try:
          _ = is_cooler_balanced(clr, clr_weight_name, raise_errors=True)
      except Exception as e:
-@@ -585,9 +575,6 @@ def eigs_trans(
+@@ -585,9 +623,6 @@ def eigs_trans(
  
      lo = partition[0]
      hi = partition[-1]
@@ -1411,7 +1513,7 @@ index d92ee09..84d063a 100644
      if phasing_track is not None:
          phasing_track = align_track_with_cooler(
              phasing_track,
-@@ -595,12 +582,15 @@ def eigs_trans(
+@@ -595,18 +630,22 @@ def eigs_trans(
              view_df=view_df,
              clr_weight_name=clr_weight_name,
              mask_clr_bad_bins=True,
@@ -1428,6 +1530,13 @@ index d92ee09..84d063a 100644
      eigvals, eigvecs = trans_eig(
          A,
          partition,
+         n_eigs=n_eigs,
+         phasing_track=phasing_track_values,
+         sort_metric=sort_metric,
++        random_state=random_state,
+         **kwargs,
+     )
+ 
 diff --git a/cooltools/api/expected.py b/cooltools/api/expected.py
 index 9aa6040..72e9168 100644
 --- a/cooltools/api/expected.py
@@ -3172,7 +3281,7 @@ index 1ea7565..39fad58 100644
              clr.chromsizes,
              out_prefix + ".cis" + ".bw",
 diff --git a/cooltools/cli/eigs_trans.py b/cooltools/cli/eigs_trans.py
-index 6824733..012ffb9 100644
+index 6824733..173ae44 100644
 --- a/cooltools/cli/eigs_trans.py
 +++ b/cooltools/cli/eigs_trans.py
 @@ -1,12 +1,11 @@
@@ -3198,7 +3307,27 @@ index 6824733..012ffb9 100644
      "provided as /path/to/track::track_value_column_name.",
      type=TabularFilePath(exists=True, default_column_index=3),
      metavar="TRACK_PATH",
-@@ -71,9 +70,10 @@ def eigs_trans(
+@@ -35,6 +34,12 @@ from . import cli
+     default=3,
+     show_default=True,
+ )
++@click.option(
++    "--random-state",
++    "--seed",
++    type=click.IntRange(min=0),
++    help="Seed for sampling replacement cis contacts and initializing the eigensolver.",
++)
+ @click.option(
+     "--clr-weight-name",
+     help="Use balancing weight with this name. Using raw unbalanced data is not supported for saddles.",
+@@ -65,15 +70,17 @@ def eigs_trans(
+     phasing_track,
+     view,
+     n_eigs,
++    random_state,
+     clr_weight_name,
+     verbose,
+     out_prefix,
      bigwig,
  ):
      """
@@ -3212,7 +3341,7 @@ index 6824733..012ffb9 100644
  
  
      COOL_PATH : the paths to a .cool file with a balanced Hi-C map. Use the
-@@ -87,7 +87,6 @@ def eigs_trans(
+@@ -87,7 +94,6 @@ def eigs_trans(
  
      """
      clr = cooler.Cooler(cool_path)
@@ -3220,7 +3349,7 @@ index 6824733..012ffb9 100644
      cooler_view_df = make_cooler_view(clr)
  
      if phasing_track is not None:
-@@ -133,8 +132,8 @@ def eigs_trans(
+@@ -133,8 +139,8 @@ def eigs_trans(
  
          track_df = pd.read_table(
              buf,
@@ -3230,7 +3359,7 @@ index 6824733..012ffb9 100644
                  "start": np.int64,
                  "end": np.int64,
                  track_name: np.float64,
-@@ -145,14 +144,12 @@ def eigs_trans(
+@@ -145,14 +151,12 @@ def eigs_trans(
          phasing_track = track_df
  
      # TODO: implement view for eigs-trans instead of current "partition"
@@ -3245,8 +3374,11 @@ index 6824733..012ffb9 100644
  
      # TODO: Add check that view_df has the same bins as track
      eigvals, eigvec_table = eigdecomp.eigs_trans(
-@@ -164,11 +161,10 @@ def eigs_trans(
+@@ -162,13 +166,13 @@ def eigs_trans(
+         clr_weight_name=clr_weight_name,
+         partition=None,
          sort_metric=None,
++        random_state=random_state,
      )
  
 -    # Output
@@ -5926,3 +6058,166 @@ index 0000000..63d3104
 +    assert result.exit_code == 1
 +    assert "Could not read the view file" in result.output
 +    assert output.read_bytes() == before
+diff --git a/cooltools/lib/numutils.py b/cooltools/lib/numutils.py
+index 9a2670b..0d7b7ae 100644
+--- a/cooltools/lib/numutils.py
++++ b/cooltools/lib/numutils.py
+@@ -1,4 +1,5 @@
+ import warnings
++from inspect import signature
+ from scipy.linalg import toeplitz
+ import scipy.sparse.linalg
+ import scipy.interpolate
+@@ -427,7 +428,9 @@ def is_symmetric(mat):
+     return maxDiff < stochastic_sd(mat) * 1e-7 + 1e-5
+ 
+ 
+-def get_eig(mat, n=3, mask_zero_rows=False, subtract_mean=False, divide_by_mean=False):
++def get_eig(
++    mat, n=3, mask_zero_rows=False, subtract_mean=False, divide_by_mean=False, *, rng=None
++):
+     """Perform an eigenvector decomposition.
+ 
+     Parameters
+@@ -449,6 +452,10 @@ def get_eig(mat, n=3, mask_zero_rows=False, subtract_mean=False, divide_by_mean=
+     divide_by_mean : bool
+         If True, divide the matrix by its mean.
+ 
++    rng : numpy.random.Generator, optional
++        Generator for the solver's starting vector and, on SciPy versions
++        that accept a generator, its internal random vectors.
++
+     Returns
+     -------
+     eigvecs : np.ndarray
+@@ -488,6 +495,7 @@ def get_eig(mat, n=3, mask_zero_rows=False, subtract_mean=False, divide_by_mean=
+             mask_zero_rows=False,
+             subtract_mean=subtract_mean,
+             divide_by_mean=divide_by_mean,
++            rng=rng,
+         )
+         eigvecs = np.full((n, n_rows), np.nan)
+         for i in range(n):
+@@ -512,11 +520,18 @@ def get_eig(mat, n=3, mask_zero_rows=False, subtract_mean=False, divide_by_mean=
+         if symmetric:
+             # adjust requested number of eigvals for "eigsh"
+             _n = n if n < n_rows else (n_rows - 1)
+-            _eigvals, _eigvecs = scipy.sparse.linalg.eigsh(mat, _n)
++            solver = scipy.sparse.linalg.eigsh
+         else:
+             # adjust requested number of eigvals for "eigs"
+             _n = n if n < (n_rows - 1) else (n_rows - 2)
+-            _eigvals, _eigvecs = scipy.sparse.linalg.eigs(mat, _n)
++            solver = scipy.sparse.linalg.eigs
++
++        solver_kwargs = {}
++        if rng is not None:
++            solver_kwargs["v0"] = rng.standard_normal(n_rows)
++            if "rng" in signature(solver).parameters:
++                solver_kwargs["rng"] = rng
++        _eigvals, _eigvecs = solver(mat, _n, **solver_kwargs)
+ 
+         # reorder according to eigvals and copy into output arrays
+         order = np.argsort(-np.abs(_eigvals))
+diff --git a/tests/test_eigs_trans_seed.py b/tests/test_eigs_trans_seed.py
+new file mode 100644
+index 0000000..951c7af
+--- /dev/null
++++ b/tests/test_eigs_trans_seed.py
+@@ -0,0 +1,96 @@
++from pathlib import Path
++
++import cooler
++import numpy as np
++import pandas as pd
++import pytest
++from click.testing import CliRunner
++from scipy.sparse import linalg
++
++from cooltools.api.eigdecomp import eigs_trans, trans_eig
++from cooltools.cli import cli
++
++
++@pytest.fixture
++def trans_contacts():
++    rng = np.random.default_rng(286)
++    contacts = rng.uniform(1, 10, size=(18, 18))
++    contacts += contacts.T
++    contacts[1, :] = contacts[:, 1] = 0
++    contacts[9, :] = contacts[:, 9] = np.nan
++    return contacts, [0, 6, 12, 18]
++
++
++def test_trans_eig_seed_repeats_and_preserves_mask_and_numpy_state(trans_contacts):
++    before = np.random.get_state()
++    first = trans_eig(*trans_contacts, perc_bottom=0, random_state=0)
++    other = trans_eig(*trans_contacts, perc_bottom=0, random_state=1)
++    repeated = trans_eig(*trans_contacts, perc_bottom=0, random_state=np.int64(0))
++
++    np.testing.assert_equal(np.random.get_state(), before)
++    np.testing.assert_array_equal(first[0], repeated[0])
++    np.testing.assert_array_equal(first[1], repeated[1])
++    assert not np.allclose(first[0], other[0])
++    np.testing.assert_array_equal(
++        np.flatnonzero(np.isnan(first[1]).any(axis=0)), [1, 9]
++    )
++    assert np.isnan(first[1][:, [1, 9]]).all()
++    assert np.isfinite(first[0]).all()
++
++
++def test_trans_eig_none_uses_legacy_solver(trans_contacts, monkeypatch):
++    original_eigsh = linalg.eigsh
++
++    def legacy_eigsh(matrix, n_eigs):
++        return original_eigsh(matrix, n_eigs)
++
++    monkeypatch.setattr(linalg, "eigsh", legacy_eigsh)
++    values, vectors = trans_eig(*trans_contacts, perc_bottom=0, random_state=None)
++    assert np.isfinite(values).all()
++    assert np.isnan(vectors[:, [1, 9]]).all()
++
++
++@pytest.mark.parametrize("seed", [-1, True, 1.5, "1"])
++def test_trans_eig_rejects_invalid_seed(trans_contacts, seed):
++    with pytest.raises(ValueError, match="random_state.*nonnegative integer"):
++        trans_eig(*trans_contacts, random_state=seed)
++
++
++def test_eigs_trans_seed_cli_matches_api(tmp_path):
++    data_dir = Path(__file__).parent / "data"
++    cool_path = str(data_dir / "sin_eigs_mat.cool")
++    track_path = data_dir / "sin_eigs_track.tsv"
++    phasing_track = pd.read_table(track_path)
++    expected = eigs_trans(
++        cooler.Cooler(cool_path), phasing_track=phasing_track, random_state=42
++    )
++
++    runner = CliRunner()
++    prefixes = [tmp_path / "random-state", tmp_path / "seed"]
++    for option, prefix in zip(["--random-state", "--seed"], prefixes):
++        result = runner.invoke(
++            cli,
++            [
++                "eigs-trans", cool_path, "-o", str(prefix), option, "42",
++                "--phasing-track", f"{track_path}::value",
++            ],
++            catch_exceptions=False,
++        )
++        assert result.exit_code == 0, result.output
++
++    for suffix, expected_table in zip([".trans.lam.txt", ".trans.vecs.tsv"], expected):
++        first, second = (Path(f"{prefix}{suffix}") for prefix in prefixes)
++        assert first.read_bytes() == second.read_bytes()
++        actual = pd.read_table(first, float_precision="round_trip")
++        pd.testing.assert_frame_equal(
++            actual, expected_table, check_dtype=False, check_categorical=False,
++            check_exact=True,
++        )
++
++
++def test_eigs_trans_cli_rejects_negative_seed(tmp_path):
++    result = CliRunner().invoke(
++        cli, ["eigs-trans", "unused.cool", "-o", str(tmp_path / "out"), "--seed", "-1"]
++    )
++    assert result.exit_code == 2
++    assert "--seed" in result.output

@@ -77,7 +77,7 @@ storage modes, Bioframe grouping, and the bundled pairtools and pyBigWig builds.
 The HTTP range test serves a local fixture on the loopback interface.
 The driver exports the wheels after both runs pass.
 
-Use cooler 0.12.1 for both NumPy versions. The older cooler 0.10.4 writer
+cfizz requires cooler 0.12.1 with either NumPy version. The cooler 0.10.4 writer
 uses `np.timedelta64(1)`, which raises a deprecation warning with NumPy 2.5.5
 and fails when warnings are treated as errors.
 

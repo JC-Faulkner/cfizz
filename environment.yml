@@ -25,7 +25,7 @@ dependencies:
   - seaborn>=0.11
 
   # === Hi-C 核心:矩阵 I/O + 算法 ===
-  - cooler=0.12.1
+  - cooler==0.12.1
 
   # === 本地扩展构建及 BigWig 读写 ===
   - libcurl

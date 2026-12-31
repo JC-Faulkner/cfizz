@@ -1,8 +1,8 @@
 # cfizz pip 补充依赖
 # 按 README 安装本地构建的依赖，并从本文件补齐 pip 依赖。
 #
-# 这个文件是 conda(environment.yml)装不到 / 不便装的包。
-# 核心 conda 依赖请用 environment.yml(已含 numpy/pandas/cooler 等)。
+# 核心 Conda 依赖见 environment.yml。pip 安装也要求相同的 cooler 版本。
+cooler==0.12.1
 
 # === Loop detection(pyHICCUPS CLI,conda 装不到) ===
 hicpeaks>=0.3.9

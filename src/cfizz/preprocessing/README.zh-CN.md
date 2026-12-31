@@ -174,7 +174,7 @@ python3 src/cfizz/preprocessing/stats.py \
 | bwa-mem2 | bioconda | 比对 |
 | samtools | bioconda | BAM 转换和验证 |
 | pairtools | 本地构建 1.2.0 | pairs 处理 |
-| cooler | bioconda | 矩阵生成和平衡 |
+| cooler 0.12.1 | bioconda | 矩阵生成和平衡 |
 | Python ≥ 3.9 | - | 第 3 步的 `stats.py` |
 
 创建环境后，安装本地构建的 pairtools。[安装指南](../../../README.zh-CN.md#安装)

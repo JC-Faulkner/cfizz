@@ -57,7 +57,7 @@ cfizz is a Python library for analyzing and visualizing chromatin conformation c
 
 ## Installation
 
-Use Micromamba or Conda on Linux with Git and C/C++ compilers. The environment file sets up **Python 3.12**, **NumPy 2.5.5**, **pysam 0.23.3** and **cooler 0.12.1**.
+Use Micromamba or Conda on Linux with Git and C/C++ compilers. cfizz requires **cooler 0.12.1**. The environment file installs it with **Python 3.12**, **NumPy 2.5.5** and **pysam 0.23.3**.
 
 ### 1. Create a conda environment
 
@@ -95,7 +95,8 @@ The compatibility guide covers offline installation and CI checks on NumPy 1.26.
 ```bash
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-python -c "import bioframe, cooler, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
+python -c "import bioframe, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
+python -c "import cooler; print('cooler', cooler.__version__)"
 python -m pip check
 
 # Loop calling (needed by 5_1)

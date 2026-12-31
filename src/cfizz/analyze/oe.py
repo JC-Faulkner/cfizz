@@ -529,7 +529,10 @@ def compute_expected_cooltools(
         import cooltools
         import cooler
     except ImportError:
-        raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
+        raise ImportError(
+            "cooltools and cooler 0.12.1 are required. "
+            "Follow the cfizz installation instructions in the README."
+        )
     
     clr = open_cooler(mcool_path, resolution)
     
@@ -618,7 +621,10 @@ def calculate_oe_matrix_cooltools(
         import cooltools
         import cooler
     except ImportError:
-        raise ImportError("cooltools and cooler are required: pip install cooltools cooler")
+        raise ImportError(
+            "cooltools and cooler 0.12.1 are required. "
+            "Follow the cfizz installation instructions in the README."
+        )
     
     clr = open_cooler(mcool_path, resolution)
     
@@ -1000,7 +1006,8 @@ def compute_expected_cis_dataframe(
         import cooltools
     except ImportError:
         raise ImportError(
-            "cooler and cooltools are required: pip install cooler cooltools"
+            "cooltools and cooler 0.12.1 are required. "
+            "Follow the cfizz installation instructions in the README."
         )
 
     clr = open_cooler(mcool_path, resolution)

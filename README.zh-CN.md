@@ -58,7 +58,7 @@ cfizz 是用于分析和可视化染色质构象捕获（Hi-C/Micro-C）数据�
 
 ## 安装
 
-在 Linux 上使用 Micromamba 或 Conda，并准备 Git 和 C/C++ 编译器。环境文件指定 **Python 3.12**、**NumPy 2.5.5**、**pysam 0.23.3** 和 **cooler 0.12.1**。
+在 Linux 上使用 Micromamba 或 Conda，并准备 Git 和 C/C++ 编译器。cfizz 要求使用 **cooler 0.12.1**。环境文件会一并安装 **Python 3.12**、**NumPy 2.5.5** 和 **pysam 0.23.3**。
 
 ### 1. 创建 conda 环境
 
@@ -94,7 +94,8 @@ python -m pip install --no-build-isolation --no-deps -e .
 ```bash
 python -c "import cfizz; print('cfizz', cfizz.__version__)"
 
-python -c "import bioframe, cooler, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
+python -c "import bioframe, cooltools, pairtools, pyBigWig; print('Bioframe', bioframe.__version__)"
+python -c "import cooler; print('cooler', cooler.__version__)"
 python -m pip check
 
 # Loop calling（5_1 需要）

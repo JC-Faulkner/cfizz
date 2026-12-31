@@ -174,7 +174,7 @@ The summary block reports, per sample: raw total pairs / final high-quality pair
 | bwa-mem2 | bioconda | alignment |
 | samtools | bioconda | BAM conversion and validation |
 | pairtools | 1.2.0 (local) | pairs processing |
-| cooler | bioconda | matrix generation and balancing |
+| cooler 0.12.1 | bioconda | matrix generation and balancing |
 | Python ≥ 3.9 | - | Step 3 `stats.py` |
 
 Install the local pairtools build after creating the environment. [Installation guide](../../../README.md#installation)

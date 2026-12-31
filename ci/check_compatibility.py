@@ -71,16 +71,21 @@ def check(source, work, wheel_dir=None):
         run(python, "-m", "pip", "check")
         run(python, "-c", """
 import inspect, pathlib, shutil, sys
-from importlib.metadata import version
+from importlib.metadata import requires, version
 import bioframe, cfizz, cooltools, hicpeaks.callers, numpy, pairtools, pyBigWig, pysam
 from click.testing import CliRunner
 from cooltools.cli import cli
 from cooltools.lib import _numutils
+from packaging.requirements import Requirement
 from pairtools.lib import dedup_cython, parse_pysam, regions
 for m in (bioframe, cfizz, cooltools, _numutils, pairtools, parse_pysam,
           dedup_cython, regions, pyBigWig, pysam):
     assert pathlib.Path(m.__file__).is_relative_to(sys.prefix), m.__file__
 assert numpy.__version__ == sys.argv[1]
+requirements = [Requirement(item) for item in requires("cfizz") or ()]
+cooler_requirements = [item for item in requirements if item.name == "cooler"]
+assert cooler_requirements == [Requirement("cooler==0.12.1")], cooler_requirements
+assert version("cooler") == "0.12.1"
 assert version("bioframe") == bioframe.__version__ == "0.8.0+cfizz.1"
 assert version("hicpeaks") == hicpeaks.__version__ == "0.3.9+cfizz.1"
 assert version("cooltools") == cooltools.__version__ == "0.8.0"
